@@ -10,7 +10,7 @@
 //             AppState::room / ::room_or_insert (no direct DashMap access
 //             from async fns). BLOCK_LIST_CAP enforced on every block insert;
 //             oldest entry evicted when cap is reached (FIFO).
-// Last updated: Sprint 25 (2026-04-27) -- AcousticProfile replaces headphones_confirmed in LobbyEntry
+// Last updated: Sprint 26 (2026-05-15) -- AccompanimentSnapshot gains respect_repeats field
 
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
@@ -127,6 +127,7 @@ pub struct AccompanimentSnapshot {
     /// Sorted ascending by bar number before storage.
     pub bar_coords: Vec<BarCoord>,
     pub bar_timings: Vec<BarTiming>,
+    pub respect_repeats: bool,
 }
 
 impl AccompanimentSnapshot {

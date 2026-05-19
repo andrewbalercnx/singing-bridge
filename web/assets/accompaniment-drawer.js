@@ -18,7 +18,7 @@
 //             updateState is a no-op in lobby mode (_lobbyMode guard at top).
 //             _destroyLobbyAudio called on error, ended, exitLobbyMode, enterLobbyMode, teardown.
 //             _pendingPreviewFetch cleared unconditionally before lobby-mode guard in .then().
-// Last updated: Sprint 26 (2026-05-07) -- lobby mode: mutable sendWs ref, lobby preview audio, setAssetList
+// Last updated: Sprint 26 (2026-05-15) -- SCORE_LEAD_AHEAD_MS=500; repeats modulo using audio.duration/2 when respect_repeats
 
 (function (root, factory) {
   'use strict';
@@ -36,6 +36,7 @@
   var MIN_TEMPO_PCT = 1;
   var MAX_TEMPO_PCT = 400;
   var MAX_SKEW_MS = 500;
+  var SCORE_LEAD_AHEAD_MS = 500; // ms to show score position ahead of audio playback
 
   function clamp(val, lo, hi) {
     return Math.max(lo, Math.min(hi, val));
@@ -99,6 +100,7 @@
     var scoreViewHandle = null; // wired after mount via handle.setScoreView()
     var _assetId = null;
     var _variantId = null;
+    var _respectRepeats = false;
 
     var root = null;
     var statusEl = null;
@@ -326,7 +328,12 @@
             console.warn('[accompaniment-drawer] tempo_pct invalid, falling back to 100');
             tempo = 100;
           }
-          var scoreTimeSec = (currentMs / 1000) * (tempo / 100);
+          var scoreTimeSec = ((currentMs + SCORE_LEAD_AHEAD_MS) / 1000) * (tempo / 100);
+          if (_respectRepeats && audio && isFinite(audio.duration) && audio.duration > 0) {
+            // When the WAV is a repeated section (2× duration), wrap score time
+            // back to the first pass so the bar marker cycles correctly.
+            scoreTimeSec = scoreTimeSec % (audio.duration / 2);
+          }
           var idx = findBarIndex(barTimings, scoreTimeSec);
           if (idx >= 0) seekToBar(barTimings[idx].bar);
         }
@@ -388,10 +395,12 @@
       }
 
       _lastTempoPct = tempoPct || 100;
+      _respectRepeats = !!(state.respect_repeats);
 
       if (assetId === null || assetId === undefined) {
         // Cleared state.
         stopRaf();
+        _respectRepeats = false;
         _assetId = null; _variantId = null;
         if (audio) { audio.pause(); audio.src = ''; }
         if (statusEl) statusEl.textContent = 'No accompaniment';

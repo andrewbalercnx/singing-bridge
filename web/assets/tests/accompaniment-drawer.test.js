@@ -239,10 +239,10 @@ test('bar advancement tempo_pct=50: 10 s real → scoreTime=5.0 (not 20.0)', fun
 test('clock-skew clamped: server 600 ms behind (stale) → skew clamped to +500 ms', function () {
   // server_time_ms is 600ms in the past → Date.now()-server_time_ms = +600 → clamped to +500.
   // Positive skew advances currentMs (compensates for network delay).
-  // With barTimings [{bar:1,time_s:0},{bar:2,time_s:2.55}]:
-  //   unclamped (+600): currentMs=2000+600=2600, score=2.6 > 2.55 → bar 2
-  //   clamped   (+500): currentMs=2000+500=2500, score=2.5 < 2.55 → bar 1
-  var barTimings = [{ bar: 1, time_s: 0 }, { bar: 2, time_s: 2.55 }];
+  // With barTimings [{bar:1,time_s:0},{bar:2,time_s:3.05}] and SCORE_LEAD_AHEAD_MS=500:
+  //   unclamped (+600): currentMs=2000+600=2600, score=(2600+500)/1000=3.1 > 3.05 → bar 2
+  //   clamped   (+500): currentMs=2000+500=2500, score=(2500+500)/1000=3.0 < 3.05 → bar 1
+  var barTimings = [{ bar: 1, time_s: 0 }, { bar: 2, time_s: 3.05 }];
   var { handle, sv } = setup('teacher');
   var serverTime = fakeNow - 600;
   handle.updateState({

@@ -9,7 +9,7 @@
 //             AccompanimentStop and disconnect revoke tokens before clearing state.
 //             No .await calls under RwLock write guard.
 //             bar_coords sorted ascending by bar before storage.
-// Last updated: Sprint 14 (2026-04-23) -- initial implementation
+// Last updated: Sprint 26 (2026-05-15) -- respect_repeats: prefer variant bar_timings; send flag to client for score modulo
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
@@ -126,6 +126,7 @@ pub async fn handle_accompaniment_play(
         page_urls: page_urls.clone(),
         bar_coords: variant.bar_coords.clone(),
         bar_timings: variant.bar_timings.clone(),
+        respect_repeats: variant.respect_repeats,
     };
 
     let server_time_ms = now_unix_ms();
@@ -140,6 +141,7 @@ pub async fn handle_accompaniment_play(
         bar_coords: Some(variant.bar_coords),
         bar_timings: Some(variant.bar_timings),
         server_time_ms,
+        respect_repeats: Some(variant.respect_repeats),
     };
 
     // Step 7: write snapshot under write lock (no .await under guard).
@@ -208,6 +210,7 @@ pub async fn handle_accompaniment_pause(
             bar_coords: Some(snap.bar_coords.clone()),
             bar_timings: Some(snap.bar_timings.clone()),
             server_time_ms,
+            respect_repeats: Some(snap.respect_repeats),
         };
 
         let teacher_tx = rs.teacher_conn.as_ref().map(|c| c.tx.clone());
@@ -310,6 +313,7 @@ struct VariantData {
     page_blob_keys: Vec<String>,
     bar_coords: Vec<BarCoord>,
     bar_timings: Vec<BarTiming>,
+    respect_repeats: bool,
 }
 
 async fn fetch_and_validate_variant(
@@ -318,10 +322,11 @@ async fn fetch_and_validate_variant(
     variant_id: i64,
     teacher_id: i64,
 ) -> Result<VariantData, ErrorCode> {
-    let row: Option<(String, i32, Option<String>, Option<String>, Option<String>)> =
+    let row: Option<(String, i32, Option<String>, Option<String>, Option<String>, Option<String>, i32)> =
         sqlx::query_as(
             "SELECT av.wav_blob_key, av.tempo_pct,
-                    a.page_blob_keys_json, a.bar_coords_json, a.bar_timings_json
+                    a.page_blob_keys_json, a.bar_coords_json, a.bar_timings_json,
+                    av.bar_timings_json, av.respect_repeats
              FROM accompaniment_variants av
              JOIN accompaniments a ON a.id = av.accompaniment_id
              WHERE av.id = $1
@@ -337,8 +342,12 @@ async fn fetch_and_validate_variant(
         .await
         .map_err(|_| ErrorCode::Internal)?;
 
-    let (wav_blob_key, tempo_pct, pages_json, coords_json, timings_json) =
+    let (wav_blob_key, tempo_pct, pages_json, coords_json, asset_timings_json, variant_timings_json, respect_repeats_i32) =
         row.ok_or(ErrorCode::EntryNotFound)?;
+    let respect_repeats = respect_repeats_i32 != 0;
+    // Prefer per-variant bar_timings (computed from variant's extracted MIDI);
+    // fall back to asset-level timings for older variants that lack them.
+    let timings_json = variant_timings_json.or(asset_timings_json);
 
     let page_blob_keys: Vec<String> = pages_json
         .as_deref()
@@ -386,7 +395,7 @@ async fn fetch_and_validate_variant(
         return Err(ErrorCode::Internal);
     }
 
-    Ok(VariantData { wav_blob_key, tempo_pct, page_blob_keys, bar_coords, bar_timings })
+    Ok(VariantData { wav_blob_key, tempo_pct, page_blob_keys, bar_coords, bar_timings, respect_repeats })
 }
 
 /// Returns Err(()) if bar_timings are not monotonically non-decreasing in time_s
@@ -421,6 +430,7 @@ fn cleared_state() -> ServerMsg {
         bar_coords: None,
         bar_timings: None,
         server_time_ms: now_unix_ms(),
+        respect_repeats: None,
     }
 }
 

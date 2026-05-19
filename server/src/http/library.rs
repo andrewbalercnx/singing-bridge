@@ -20,7 +20,7 @@
 //             post_midi: part_indices length capped at 32.
 //             score_render_status lifecycle: pending → rendering → done | failed.
 //             recover_pending_score_renders re-queues stuck variants on startup.
-// Last updated: Sprint 29 (2026-05-10) -- pass transpose_semitones to render_score
+// Last updated: Sprint 26 (2026-05-18) -- MIDI upload derives MusicXML+parts in background; MIDI fallback in get_cached_musicxml
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -420,7 +420,51 @@ pub(crate) async fn post_asset(
         db_insert_accompaniment(&state.db, state.blob.as_ref(), teacher_id, &title, &blob_key, &kind, now)
             .await?;
 
-    // Step 7: Return uniform upload response.
+    // Step 7: For MIDI uploads, derive MusicXML + parts in the background so the
+    // track selector is available immediately when the user next expands the card.
+    if let FileKind::Midi = kind {
+        let state2 = Arc::clone(&state);
+        let midi_blob_key = blob_key.clone();
+        tokio::spawn(async move {
+            let midi = match state2.blob.get_bytes(&midi_blob_key).await {
+                Ok(b) => b,
+                Err(e) => {
+                    tracing::warn!(asset_id = id, error = %e, "midi_to_musicxml: failed to read MIDI blob");
+                    return;
+                }
+            };
+            let result = match state2.sidecar.midi_to_musicxml(midi).await {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!(asset_id = id, error = %e, "midi_to_musicxml: sidecar call failed");
+                    return;
+                }
+            };
+            let xml_key = format!("{}.musicxml", uuid::Uuid::new_v4());
+            if let Err(e) = state2.blob.put(&xml_key, Box::pin(std::io::Cursor::new(result.musicxml.to_vec()))).await {
+                tracing::warn!(asset_id = id, error = %e, "midi_to_musicxml: blob put failed");
+                return;
+            }
+            let parts_json = serde_json::to_string(&result.parts)
+                .unwrap_or_else(|_| "[]".to_string());
+            if let Err(e) = sqlx::query(
+                "UPDATE accompaniments SET musicxml_blob_key = $1, parts_json = $2 WHERE id = $3",
+            )
+            .bind(&xml_key)
+            .bind(&parts_json)
+            .bind(id)
+            .execute(&state2.db)
+            .await
+            {
+                tracing::warn!(asset_id = id, error = %e, "midi_to_musicxml: db update failed");
+                let _ = state2.blob.delete(&xml_key).await;
+            } else {
+                tracing::info!(asset_id = id, "midi_to_musicxml: musicxml and parts stored");
+            }
+        });
+    }
+
+    // Step 8: Return uniform upload response.
     let mut resp = serde_json::json!({ "id": id, "title": title, "kind": kind.kind_str() });
     if let Some(vid) = variant_id {
         resp["variant_id"] = serde_json::json!(vid);
@@ -1478,8 +1522,8 @@ async fn get_cached_musicxml_or_rerun_omr(
     asset_id: i64,
     teacher_id: i64,
 ) -> Result<bytes::Bytes> {
-    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT musicxml_blob_key, pdf_blob_key FROM accompaniments
+    let row: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT musicxml_blob_key, pdf_blob_key, midi_blob_key FROM accompaniments
          WHERE id = $1 AND teacher_id = $2 AND deleted_at IS NULL",
     )
     .bind(asset_id)
@@ -1489,8 +1533,7 @@ async fn get_cached_musicxml_or_rerun_omr(
 
     match row {
         None => Err(AppError::NotFound),
-        Some((None, None)) => Err(AppError::BadRequest("asset has no PDF".into())),
-        Some((Some(xml_key), _)) => {
+        Some((Some(xml_key), _, _)) => {
             match state.blob.get_bytes(&xml_key).await {
                 Ok(b) => Ok(b),
                 Err(crate::blob::BlobError::NotFound) => {
@@ -1501,11 +1544,33 @@ async fn get_cached_musicxml_or_rerun_omr(
                 Err(e) => Err(AppError::Internal(e.to_string().into())),
             }
         }
-        Some((None, Some(pdf_key))) => {
-            // OMR has not been run yet or predates Sprint 23.
-            let _ = pdf_key; // pdf_key not needed; rerun_omr_from_pdf fetches it
+        Some((None, Some(_), _)) => {
+            // PDF present but OMR not yet run (or predates Sprint 23).
             rerun_omr_from_pdf(state, asset_id, teacher_id).await
         }
+        Some((None, None, Some(midi_key))) => {
+            // MIDI-only asset: background conversion not yet stored. Convert on the fly
+            // and cache the result so subsequent calls are instant.
+            let midi = state.blob.get_bytes(&midi_key)
+                .await
+                .map_err(|_| AppError::Internal("midi blob read".into()))?;
+            let result = state.sidecar.midi_to_musicxml(midi).await?;
+            let xml_key = format!("{}.musicxml", uuid::Uuid::new_v4());
+            if state.blob.put(&xml_key, Box::pin(std::io::Cursor::new(result.musicxml.to_vec()))).await.is_ok() {
+                let parts_json = serde_json::to_string(&result.parts)
+                    .unwrap_or_else(|_| "[]".to_string());
+                let _ = sqlx::query(
+                    "UPDATE accompaniments SET musicxml_blob_key = $1, parts_json = $2 WHERE id = $3",
+                )
+                .bind(&xml_key)
+                .bind(&parts_json)
+                .bind(asset_id)
+                .execute(&state.db)
+                .await;
+            }
+            Ok(result.musicxml)
+        }
+        Some((None, None, None)) => Err(AppError::BadRequest("asset has no PDF or MIDI".into())),
     }
 }
 

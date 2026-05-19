@@ -11,7 +11,7 @@
 //             LobbyReject.block_ttl_secs is clamped [0, 86400] server-side.
 //             Chat.text validated: non-empty, ≤ MAX_CHAT_BYTES then ≤ MAX_CHAT_CHARS.
 //             AccompanimentPlay/Pause/Stop are teacher-only; student receives Forbidden.
-// Last updated: Sprint 20 (2026-04-25) -- AcousticProfile enum; SetAcousticProfile/ChattingMode msgs; replace headphones_confirmed
+// Last updated: Sprint 26 (2026-05-15) -- AccompanimentState gains respect_repeats: Option<bool>
 
 use std::borrow::Cow;
 
@@ -294,6 +294,10 @@ pub enum ServerMsg {
         bar_coords: Option<Vec<BarCoord>>,
         bar_timings: Option<Vec<BarTiming>>,
         server_time_ms: u64,
+        /// True when the WAV was synthesised with repeats expanded (2× duration).
+        /// The score marker wraps back to bar 1 at the halfway point.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        respect_repeats: Option<bool>,
     },
 }
 
@@ -466,6 +470,7 @@ mod tests {
                 bar_coords: Some(vec![]),
                 bar_timings: Some(vec![]),
                 server_time_ms: 1_000_000,
+                respect_repeats: None,
             },
             // New in Sprint 14: cleared AccompanimentState (asset_id=None).
             ServerMsg::AccompanimentState {
@@ -479,6 +484,21 @@ mod tests {
                 bar_coords: None,
                 bar_timings: None,
                 server_time_ms: 1_000_000,
+                respect_repeats: None,
+            },
+            // With respect_repeats=true.
+            ServerMsg::AccompanimentState {
+                asset_id: Some(3),
+                variant_id: Some(4),
+                is_playing: true,
+                position_ms: 500,
+                tempo_pct: Some(100),
+                wav_url: Some("http://example.com/b.wav".into()),
+                page_urls: Some(vec![]),
+                bar_coords: Some(vec![]),
+                bar_timings: Some(vec![]),
+                server_time_ms: 2_000_000,
+                respect_repeats: Some(true),
             },
         ];
         for c in cases {

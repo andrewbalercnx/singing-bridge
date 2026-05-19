@@ -2,14 +2,14 @@
 // Purpose: HTTP client for the internal Python sidecar — OMR, MIDI extraction,
 //          WAV synthesis, rasterisation, bar-timing/coord computation.
 // Role: Thin async wrapper; maps sidecar error codes to AppError variants.
-// Exports: SidecarClient, OmrResult, PartInfo, BarTiming, BarCoord, SynthesiseRequest, ScoreRenderResult
+// Exports: SidecarClient, OmrResult, MidiToMusicxmlResult, PartInfo, BarTiming, BarCoord, SynthesiseRequest, ScoreRenderResult
 // Depends: reqwest, bytes, url, auth::secret, error
 // Invariants: Bearer token sent on every request.
 //             AUDIVERIS_MISSING / FLUIDSYNTH_MISSING / connection failure → SidecarUnavailable.
 //             All other sidecar error codes → SidecarBadInput (surfaces as 422).
 //             ZIP response from /rasterise is unzipped here; caller receives Vec<(filename, bytes)>.
 //             /omr response includes parts + bar_coords so Audiveris runs exactly once per PDF.
-// Last updated: Sprint 29 (2026-05-10) -- render_score accepts transpose_semitones
+// Last updated: Sprint 26 (2026-05-18) -- add midi_to_musicxml method and MidiToMusicxmlResult
 
 use std::time::Duration;
 
@@ -58,6 +58,11 @@ pub struct BarCoord {
 pub struct ScoreRenderResult {
     pub pages: Vec<(String, Bytes)>,
     pub bar_coords: Vec<BarCoord>,
+}
+
+pub struct MidiToMusicxmlResult {
+    pub musicxml: Bytes,
+    pub parts: Vec<PartInfo>,
 }
 
 pub struct SynthesiseRequest {
@@ -297,6 +302,34 @@ impl SidecarClient {
         let resp = Self::check(resp).await?;
         let zip_bytes = resp.bytes().await.map_err(|_| AppError::Internal("sidecar render-score bytes".into()))?;
         unzip_score(&zip_bytes)
+    }
+
+    pub async fn midi_to_musicxml(&self, midi: Bytes) -> Result<MidiToMusicxmlResult> {
+        let form = reqwest::multipart::Form::new()
+            .part("midi", reqwest::multipart::Part::bytes(midi.to_vec()).file_name("input.mid"));
+
+        let resp = self
+            .client
+            .post(self.url("/midi-to-musicxml"))
+            .header("Authorization", self.auth())
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|e| Self::send_err(e, "midi-to-musicxml"))?;
+
+        let resp = Self::check(resp).await?;
+
+        #[derive(Deserialize)]
+        struct MidiToMusicxmlResponse {
+            musicxml: String,
+            parts: Vec<PartInfo>,
+        }
+        let body: MidiToMusicxmlResponse = resp
+            .json()
+            .await
+            .map_err(|_| AppError::Internal("sidecar midi-to-musicxml parse".into()))?;
+        let musicxml = Bytes::from(base64_decode(&body.musicxml)?);
+        Ok(MidiToMusicxmlResult { musicxml, parts: body.parts })
     }
 
     pub async fn list_parts_from_musicxml(&self, musicxml: Bytes) -> Result<Vec<PartInfo>> {

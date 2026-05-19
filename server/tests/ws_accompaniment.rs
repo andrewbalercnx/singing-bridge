@@ -744,6 +744,7 @@ fn test_20_accompaniment_state_server_msg_serde_roundtrip() {
         }]),
         bar_timings: Some(vec![BarTiming { bar: 1, time_s: 0.0 }]),
         server_time_ms: 1_700_000_000_000,
+        respect_repeats: Some(true),
     };
 
     let cleared = ServerMsg::AccompanimentState {
@@ -757,6 +758,7 @@ fn test_20_accompaniment_state_server_msg_serde_roundtrip() {
         bar_coords: None,
         bar_timings: None,
         server_time_ms: 1_700_000_000_000,
+        respect_repeats: None,
     };
 
     for msg in [&full, &cleared] {

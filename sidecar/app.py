@@ -9,7 +9,7 @@ Invariants: Every non-/healthz endpoint requires Authorization: Bearer <SIDECAR_
             SIDECAR_SECRET must be set at startup; missing → process exits.
             Upload size is capped at MAX_UPLOAD_BYTES before processing.
             All temp files are cleaned up even on error.
-Last updated: Sprint 26 (2026-05-06) -- /render-score ZIP includes bar_coords.json; add /list-parts endpoint
+Last updated: Sprint 26 (2026-05-18) -- add /midi-to-musicxml endpoint (music21 MIDI→MusicXML + parts list)
 """
 from __future__ import annotations
 
@@ -353,6 +353,41 @@ def list_parts_endpoint():
             return error_resp("INVALID_MUSICXML", f"Could not parse parts: {e}", 422)
 
     return jsonify({"parts": [{"index": p.index, "name": p.name, "instrument": p.instrument, "has_notes": p.has_notes} for p in parts]})
+
+
+@app.route("/midi-to-musicxml", methods=["POST"])
+@require_auth
+def midi_to_musicxml():
+    """Convert a MIDI file to MusicXML using music21 and return the result plus a parts list."""
+    midi_bytes, err = _require_file("midi")
+    if err:
+        return err
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        midi_path = tmp_path / "input.mid"
+        midi_path.write_bytes(midi_bytes)
+        xml_path = tmp_path / "output.musicxml"
+
+        try:
+            from music21 import converter as m21conv
+            score = m21conv.parse(str(midi_path))
+            score.write("musicxml", fp=str(xml_path))
+        except Exception as e:
+            return error_resp("INVALID_MIDI", f"Could not convert MIDI to MusicXML: {e}", 422)
+
+        musicxml_bytes = xml_path.read_bytes()
+
+        try:
+            parts = [p.to_dict() for p in list_parts(xml_path)]
+        except Exception as e:
+            app.logger.warning("list_parts failed on MIDI-derived MusicXML: %s", e)
+            parts = []
+
+    return jsonify({
+        "musicxml": base64.b64encode(musicxml_bytes).decode(),
+        "parts": parts,
+    })
 
 
 @app.route("/bar-timings", methods=["POST"])

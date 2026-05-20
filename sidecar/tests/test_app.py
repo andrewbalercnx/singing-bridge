@@ -32,6 +32,15 @@ def set_env(monkeypatch):
     monkeypatch.setenv("FLUIDSYNTH_CMD", "true")   # succeeds but produces no file
 
 
+@pytest.fixture(autouse=True)
+def fresh_sidecar_module(set_env):
+    """Reload the sidecar module after env vars are set to prevent state pollution between tests."""
+    import importlib
+    import app as sidecar_app_module
+    importlib.reload(sidecar_app_module)
+    yield
+
+
 @pytest.fixture()
 def client(set_env):
     import importlib
@@ -409,6 +418,6 @@ def test_dynamic_error_message_matches_cap(monkeypatch):
             headers={"Authorization": f"Bearer {SECRET}"},
             content_type="multipart/form-data",
         )
-        # Either Flask global 413 or _require_file check — either way the message must say 1 MB
-        if r.status_code == 413:
-            assert "1 MB" in r.get_json()["error"]
+        # Either Flask global 413 or _require_file check — either way must reject and say 1 MB
+        assert r.status_code == 413
+        assert "1 MB" in r.get_json()["error"]

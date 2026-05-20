@@ -19,7 +19,7 @@ use url::Url;
 use crate::auth::secret::SecretString;
 
 const DEFAULT_ACCOMP_UPLOAD_MAX_BYTES: u64 = 50 * 1024 * 1024; // 50 MB
-const MAX_ACCOMP_UPLOAD_MAX_BYTES: u64 = 200 * 1024 * 1024; // 200 MB ceiling
+const ACCOMP_UPLOAD_CEILING_BYTES: u64 = 200 * 1024 * 1024; // 200 MB ceiling
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -349,12 +349,25 @@ fn validate_prod_config(c: &Config) -> Result<(), ConfigError> {
             "production database URL must not point at localhost".into(),
         ));
     }
-    // Migrate URL (if set) must also use sslmode=verify-full in prod.
+    // Migrate URL (if set) must also use sslmode=verify-full in prod,
+    // must be URL-form (not a libpq DSN string), and must not point at localhost.
     if let Some(ref mu) = c.migrate_url {
+        if !mu.starts_with("postgres://") && !mu.starts_with("postgresql://") {
+            return Err(ConfigError::Invalid(
+                "SB_MIGRATE_URL",
+                "must be a URL starting with postgres:// or postgresql://, not a libpq DSN string".into(),
+            ));
+        }
         if !has_sslmode_verify_full(mu) {
             return Err(ConfigError::Invalid(
                 "SB_MIGRATE_URL",
                 "production migrate URL must include sslmode=verify-full".into(),
+            ));
+        }
+        if mu.contains("localhost") || mu.contains("127.0.0.1") || mu.contains("[::1]") {
+            return Err(ConfigError::Invalid(
+                "SB_MIGRATE_URL",
+                "production migrate URL must not point at localhost".into(),
             ));
         }
     }
@@ -395,10 +408,10 @@ fn validate_prod_config(c: &Config) -> Result<(), ConfigError> {
             "must be greater than 0".into(),
         ));
     }
-    if c.accomp_upload_max_bytes > MAX_ACCOMP_UPLOAD_MAX_BYTES {
+    if c.accomp_upload_max_bytes > ACCOMP_UPLOAD_CEILING_BYTES {
         return Err(ConfigError::Invalid(
             "SB_UPLOAD_MAX_BYTES",
-            format!("must not exceed {} bytes (200 MB)", MAX_ACCOMP_UPLOAD_MAX_BYTES),
+            format!("must not exceed {} bytes (200 MB)", ACCOMP_UPLOAD_CEILING_BYTES),
         ));
     }
     Ok(())
@@ -467,6 +480,9 @@ fn is_private_or_link_local(ip: std::net::IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Serialize tests that mutate process-wide env vars to prevent race conditions.
+    static ENV_VAR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn dev_default_lobby_cap_is_10() {
@@ -594,16 +610,12 @@ mod tests {
         );
     }
 
-    /// Verify that `from_env()` returns `Missing("SB_DATABASE_URL")` when the
-    /// variable is absent. Uses `remove_var` which is process-global — this test
-    /// must run in isolation (unit tests are single-threaded by default with
-    /// `cargo test -- --test-threads=1`, or rely on no concurrent test touching
-    /// the same var).
     #[test]
     fn parse_env_missing_database_url_errors() {
+        let _guard = ENV_VAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let saved = std::env::var("SB_DATABASE_URL").ok();
         let saved_env = std::env::var("SB_ENV").ok();
-        // SAFETY: single-threaded unit test context; no other thread reads these vars.
+        // SAFETY: protected by ENV_VAR_LOCK; no other env-var test runs concurrently.
         unsafe {
             std::env::remove_var("SB_DATABASE_URL");
             std::env::remove_var("SB_ENV");
@@ -633,7 +645,7 @@ mod tests {
     #[test]
     fn prod_upload_max_over_ceiling_errors() {
         let mut c = prod_base(true);
-        c.accomp_upload_max_bytes = MAX_ACCOMP_UPLOAD_MAX_BYTES + 1;
+        c.accomp_upload_max_bytes = ACCOMP_UPLOAD_CEILING_BYTES + 1;
         let err = validate_prod_config(&c).unwrap_err();
         assert!(matches!(err, ConfigError::Invalid("SB_UPLOAD_MAX_BYTES", _)));
     }
@@ -641,7 +653,7 @@ mod tests {
     #[test]
     fn prod_upload_max_at_ceiling_passes() {
         let mut c = prod_base(true);
-        c.accomp_upload_max_bytes = MAX_ACCOMP_UPLOAD_MAX_BYTES;
+        c.accomp_upload_max_bytes = ACCOMP_UPLOAD_CEILING_BYTES;
         assert!(validate_prod_config(&c).is_ok());
     }
 
@@ -669,5 +681,52 @@ mod tests {
         let mut c = prod_base(true);
         c.migrate_url = None;
         assert!(validate_prod_config(&c).is_ok());
+    }
+
+    #[test]
+    fn prod_migrate_url_dsn_style_errors() {
+        let mut c = prod_base(true);
+        c.migrate_url = Some(
+            "host=vvp-postgres.postgres.database.azure.com dbname=singing_bridge sslmode=verify-full".to_string(),
+        );
+        let err = validate_prod_config(&c).unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid("SB_MIGRATE_URL", _)));
+    }
+
+    #[test]
+    fn prod_migrate_url_localhost_errors() {
+        let mut c = prod_base(true);
+        c.migrate_url = Some(
+            "postgres://sbmigrate:pass@localhost:5432/singing_bridge?sslmode=verify-full".to_string(),
+        );
+        let err = validate_prod_config(&c).unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid("SB_MIGRATE_URL", _)));
+    }
+
+    #[test]
+    fn parse_env_upload_max_non_numeric_errors() {
+        let _guard = ENV_VAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_max = std::env::var("SB_UPLOAD_MAX_BYTES").ok();
+        let saved_db = std::env::var("SB_DATABASE_URL").ok();
+        // SAFETY: protected by ENV_VAR_LOCK; no other env-var test runs concurrently.
+        unsafe {
+            std::env::set_var("SB_UPLOAD_MAX_BYTES", "not-a-number");
+            std::env::set_var("SB_DATABASE_URL", "postgres://localhost/test");
+        }
+        let result = Config::from_env();
+        unsafe {
+            match saved_max {
+                Some(v) => std::env::set_var("SB_UPLOAD_MAX_BYTES", v),
+                None => std::env::remove_var("SB_UPLOAD_MAX_BYTES"),
+            }
+            match saved_db {
+                Some(v) => std::env::set_var("SB_DATABASE_URL", v),
+                None => std::env::remove_var("SB_DATABASE_URL"),
+            }
+        }
+        assert!(
+            matches!(result, Err(ConfigError::Invalid("SB_UPLOAD_MAX_BYTES", _))),
+            "non-numeric SB_UPLOAD_MAX_BYTES must produce ConfigError::Invalid"
+        );
     }
 }

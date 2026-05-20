@@ -1045,6 +1045,17 @@ async fn upload_content_length_over_limit_413() {
             .unwrap();
     assert_eq!(asset_count, 0, "no asset should be stored after a 413");
 
+    // cap-1: must NOT be rejected with 413.
+    let r = app.client
+        .post(app.url("/teach/room-a/library/assets"))
+        .header("cookie", format!("sb_session={cookie}"))
+        .header("x-title", "Big")
+        .header("content-length", (cap - 1).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(r.status(), 413, "content-length == cap-1 should not be rejected by the size gate");
+
     // cap exactly: must NOT be rejected with 413 (boundary is exclusive on the reject side).
     // The request has no actual body bytes so it will fail at magic detection (422/422),
     // but the important invariant is the status is not 413.

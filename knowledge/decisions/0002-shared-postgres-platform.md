@@ -89,7 +89,7 @@ az role assignment create --role "Key Vault Secrets User" \
 **Negative / mitigations:**
 - Single server is a shared failure domain. Mitigated by: storage auto-grow enabled; B1ms suitable for current load; server can be scaled up independently
 - Public access enabled for singing-bridge connectivity (no VNet peering possible). Mitigated by: `AllowAzureServices` firewall rule; credential + TLS controls; server-side TLS enforced always
-- Application TLS currently at `sslmode=require` (encrypts traffic, no cert validation). **Sprint 19 prerequisite:** enable `tls-rustls` or `tls-native-tls` sqlx feature for `verify-full` enforcement
+- Application TLS enforced at `sslmode=verify-full` (certificate validation required). The server rejects startup if `SB_DATABASE_URL` or `SB_MIGRATE_URL` do not include `sslmode=verify-full` in production.
 - **Accepted risk — Key Vault public network access:** `rcnx-shared-kv` uses `publicNetworkAccess: Enabled` because `sb-env` is a consumption-only ACA environment with no fixed egress IP and no VNet integration. IP-based network ACLs cannot be scoped to the Container App's egress. Unauthenticated callers can reach the KV endpoint over the internet. This is mitigated by RBAC authorization (all operations require role assignment), per-secret scope (runtime identity scoped to its own credential only), AuditEvent logging to Log Analytics, and purge protection. If VNet integration becomes available in a future sprint, private endpoint access should be added and `publicNetworkAccess` disabled.
 
 **Migration path:**

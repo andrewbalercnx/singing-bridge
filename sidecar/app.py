@@ -52,7 +52,15 @@ if not _secret:
 
 PIANO_SF2 = os.environ.get("PIANO_SF2", "/opt/sf2/piano.sf2")
 
-MAX_UPLOAD_BYTES = int(os.environ.get("SIDECAR_MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
+_SIDECAR_UPLOAD_CEILING_BYTES = 500 * 1024 * 1024  # 500 MB hard ceiling
+_raw_upload_cap = os.environ.get("SIDECAR_MAX_UPLOAD_BYTES", str(50 * 1024 * 1024))
+try:
+    MAX_UPLOAD_BYTES = int(_raw_upload_cap)
+    if not 1 <= MAX_UPLOAD_BYTES <= _SIDECAR_UPLOAD_CEILING_BYTES:
+        raise ValueError(f"must be 1 to {_SIDECAR_UPLOAD_CEILING_BYTES}")
+except (ValueError, TypeError) as _exc:
+    print(f"FATAL: SIDECAR_MAX_UPLOAD_BYTES={_raw_upload_cap!r} is invalid: {_exc}", file=sys.stderr)
+    sys.exit(1)
 MAX_PAGES = 40
 MAX_DPI = 300
 MIN_DPI = 1
@@ -69,6 +77,10 @@ app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _upload_mb() -> int:
+    return MAX_UPLOAD_BYTES // (1024 * 1024)
+
 
 def error_resp(code: str, message: str, status: int) -> tuple[Response, int]:
     return jsonify({"error": message, "code": code}), status
@@ -96,8 +108,7 @@ def _require_file(field: str):
     if data is None:
         return None, error_resp("INVALID_PARAMS", f"Missing field: {field}", 422)
     if len(data) > MAX_UPLOAD_BYTES:
-        mb = MAX_UPLOAD_BYTES // (1024 * 1024)
-        return None, error_resp("PAYLOAD_TOO_LARGE", f"Upload exceeds {mb} MB", 413)
+        return None, error_resp("PAYLOAD_TOO_LARGE", f"Upload exceeds {_upload_mb()} MB", 413)
     return data, None
 
 
@@ -674,8 +685,7 @@ def _midi_to_bar_timings(midi_path: Path) -> list[dict]:
 
 @app.errorhandler(413)
 def payload_too_large(e):
-    mb = MAX_UPLOAD_BYTES // (1024 * 1024)
-    return error_resp("PAYLOAD_TOO_LARGE", f"Upload exceeds {mb} MB", 413)
+    return error_resp("PAYLOAD_TOO_LARGE", f"Upload exceeds {_upload_mb()} MB", 413)
 
 
 if __name__ == "__main__":

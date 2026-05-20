@@ -1,8 +1,9 @@
 # Runbook: Deploy
 
-> **Single-replica constraint:** `minReplicas=maxReplicas=1` in `container-app.bicep`
-> must never be changed while SQLite is the database engine. WAL file locks are
-> node-local — a second replica will corrupt the database.
+> **Single-replica constraint:** `minReplicas=maxReplicas=1` in `container-app.bicep`.
+> The app runs PostgreSQL (since Sprint 19) so WAL file lock corruption is no longer
+> a risk, but session stickiness and connection-pool sizing have not been validated
+> for multi-replica deployments. Do not increase replica count without testing.
 
 ## One-time Bootstrap
 
@@ -238,9 +239,8 @@ The CI deploy job requires a GitHub environment named `production` with at least
 
 Both the server and sidecar containers run with the following security context (enforced in `infra/bicep/container-app.bicep`):
 - `runAsNonRoot: true` — containers must not run as root.
+- `runAsUser: 65532` — deterministic nobody/65532 UID for both containers.
 - `allowPrivilegeEscalation: false` — prevents setuid/setgid privilege escalation.
-
-The server container additionally runs as `runAsUser: 65532` (nobody/65532 UID).
 
 These settings must not be removed. If a container image change requires root, escalation, or a specific UID, update the Bicep definition with an ADR explaining the requirement.
 

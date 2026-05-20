@@ -158,6 +158,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
           resources: { cpu: json('1.0'), memory: '2Gi' }
           securityContext: {
             runAsNonRoot: true
+            runAsUser: 65532
             allowPrivilegeEscalation: false
           }
         }

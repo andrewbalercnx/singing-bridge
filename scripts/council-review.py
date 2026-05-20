@@ -755,10 +755,9 @@ def gather_plan_materials(sprint: str, repo_root: Path) -> str:
 def _generate_codegraph_context(source_files: list[str], repo_root: Path) -> str | None:
     """Generate codebase structure context by querying the codegraph DB directly.
 
-    Mirrors the logic of the MCP codegraph_context_for tool — symbols, endpoints,
-    and file header (purpose/role) per changed file. Avoids the subprocess overhead
-    and schema-guessing of the old --context-for bash path, and returns structured
-    output for all indexed file types including JS/TS.
+    Provides purpose/role, public API (exports + depends), symbols, endpoints,
+    and test cases per file. Richer than the original symbols-only version so
+    reviewers can navigate truncated diffs without needing the full source.
 
     Returns a markdown section, or None if the DB doesn't exist or no files match.
     """
@@ -785,16 +784,42 @@ def _generate_codegraph_context(source_files: list[str], repo_root: Path) -> str
                 file_id = file_row["id"]
                 lines: list[str] = [f"**{path}** ({file_row['lines']} lines)"]
                 hdr = conn.execute(
-                    "SELECT purpose, role FROM file_headers WHERE file_id = ?",
+                    "SELECT purpose, role, invariants FROM file_headers WHERE file_id = ?",
                     (file_id,),
                 ).fetchone()
                 if hdr and hdr["purpose"]:
                     lines.append(f"  Purpose: {hdr['purpose']}")
                 if hdr and hdr["role"]:
                     lines.append(f"  Role: {hdr['role']}")
+                if hdr and hdr["invariants"]:
+                    lines.append(f"  Invariants: {hdr['invariants'][:120]}")
+                # Public API: exports declared in the file header
+                export_rows = conn.execute(
+                    "SELECT name, description FROM file_header_exports "
+                    "WHERE file_id = ? ORDER BY name LIMIT 20",
+                    (file_id,),
+                ).fetchall()
+                if export_rows:
+                    exp_parts = "; ".join(
+                        f"{r['name']}" + (f" — {r['description'][:60]}" if r['description'] else "")
+                        for r in export_rows
+                    )
+                    lines.append(f"  Exports: {exp_parts}")
+                # Dependencies declared in the file header
+                dep_rows = conn.execute(
+                    "SELECT target, reason FROM file_header_depends "
+                    "WHERE file_id = ? ORDER BY scope, target LIMIT 10",
+                    (file_id,),
+                ).fetchall()
+                if dep_rows:
+                    dep_parts = "; ".join(
+                        f"{r['target']}" + (f" ({r['reason'][:50]})" if r['reason'] else "")
+                        for r in dep_rows
+                    )
+                    lines.append(f"  Depends: {dep_parts}")
                 sym_rows = conn.execute(
-                    "SELECT name, kind, line FROM symbols WHERE file_id = ? "
-                    "ORDER BY line LIMIT 50",
+                    "SELECT name, kind, line, signature FROM symbols WHERE file_id = ? "
+                    "ORDER BY line LIMIT 40",
                     (file_id,),
                 ).fetchall()
                 if sym_rows:
@@ -812,6 +837,14 @@ def _generate_codegraph_context(source_files: list[str], repo_root: Path) -> str
                         f"{r['method']} {r['ep_path']}" for r in ep_rows
                     )
                     lines.append(f"  Endpoints: {ep_parts}")
+                # Test cases — especially useful for test files
+                test_rows = conn.execute(
+                    "SELECT name, kind FROM tests WHERE file_id = ? ORDER BY line LIMIT 30",
+                    (file_id,),
+                ).fetchall()
+                if test_rows:
+                    test_parts = "; ".join(r['name'] for r in test_rows)
+                    lines.append(f"  Tests ({len(test_rows)}): {test_parts}")
                 sections.append("\n".join(lines))
         finally:
             conn.close()
@@ -941,18 +974,90 @@ def _file_header_block(full_path: Path, max_lines: int = 20) -> str:
     return "\n".join(header)
 
 
-def _render_source_file(path: str, repo_root: Path, sprint: str | None = None) -> str:
+_TEST_PATH_PATTERNS = ("test", "spec", "_test.", ".test.", ".spec.")
+
+
+def _is_test_file(path: str) -> bool:
+    """Return True if path looks like a test/spec file."""
+    lower = path.lower()
+    return any(p in lower for p in _TEST_PATH_PATTERNS)
+
+
+def _render_test_file_compressed(
+    path: str, repo_root: Path, sprint: str | None, db_path: Path,
+) -> str | None:
+    """Render a test file as a structured test-case list + minimal diff header.
+
+    Replaces the full diff (often 200–400 lines) with the codegraph test-case
+    index, which gives the council what they actually need: which cases exist
+    and which are new. Returns None if the codegraph has no test data for the
+    file (fall back to normal rendering).
+    """
+    import sqlite3 as _sqlite3
+    try:
+        conn = _sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn.row_factory = _sqlite3.Row
+        try:
+            file_row = conn.execute(
+                "SELECT id, lines FROM files WHERE path = ?", (path,),
+            ).fetchone()
+            if file_row is None:
+                return None
+            test_rows = conn.execute(
+                "SELECT name, kind, line FROM tests WHERE file_id = ? ORDER BY line",
+                (file_row["id"],),
+            ).fetchall()
+            if not test_rows:
+                return None
+            test_lines = [f"  ({r['kind']}) {r['name']}" for r in test_rows]
+            summary = (
+                f"### {path} (test file — {len(test_rows)} cases, "
+                f"{file_row['lines']} lines; full source in Codebase Structure Context)\n"
+                f"Test cases:\n" + "\n".join(test_lines)
+            )
+        finally:
+            conn.close()
+    except Exception:
+        return None
+
+    # Append a short diff showing only newly added test lines (+ lines)
+    if sprint:
+        base_sha = _get_sprint_base_sha(sprint, repo_root)
+        if base_sha:
+            diff_result = subprocess.run(
+                ["git", "diff", f"{base_sha}..HEAD", "--", path],
+                capture_output=True, text=True, cwd=str(repo_root),
+            )
+            if diff_result.returncode == 0 and diff_result.stdout.strip():
+                added = [l for l in diff_result.stdout.splitlines() if l.startswith("+") and not l.startswith("+++")]
+                if added:
+                    added_text = "\n".join(added[:60])
+                    if len(added) > 60:
+                        added_text += f"\n... [{len(added) - 60} more added lines]"
+                    summary += f"\n\nNew lines added:\n```diff\n{added_text}\n```"
+    return summary
+
+
+def _render_source_file(path: str, repo_root: Path, sprint: str | None = None,
+                        db_path: Path | None = None) -> str:
     """Render one source file for reviewers.
 
-    When a sprint base commit is available, emit the file header block plus
-    a git diff of only the changed lines (with 8 lines of context). This
-    replaces full-file content and cuts source-file token cost by ~70%.
+    For test files with codegraph data: structured test-case list + added lines.
+    For other files with a sprint base: file header block + git diff (150 lines max).
+    Falls back to full content (up to 200 lines) for new files or no sprint base.
 
-    Falls back to full content (up to 200 lines) for new files or when no
-    sprint base is recorded.
+    The diff cap was reduced from 300 to 150 lines to cut source-file token cost;
+    the richer Codebase Structure Context section compensates by providing symbol,
+    export, and dependency maps for each changed file.
     """
     full_path = repo_root / path
     ext = Path(path).suffix.lstrip(".")
+
+    # Test files: prefer compact test-case summary over raw diff
+    if db_path and _is_test_file(path):
+        compressed = _render_test_file_compressed(path, repo_root, sprint, db_path)
+        if compressed is not None:
+            return compressed
 
     if sprint:
         base_sha = _get_sprint_base_sha(sprint, repo_root)
@@ -966,9 +1071,11 @@ def _render_source_file(path: str, repo_root: Path, sprint: str | None = None) -
                 header = _file_header_block(full_path)
                 header_section = f"```{ext}\n{header}\n```\n" if header else ""
                 diff_lines = diff_result.stdout.strip().splitlines()
-                if len(diff_lines) > 300:
-                    diff_lines = diff_lines[:300]
-                    diff_lines.append("... [diff truncated at 300 lines]")
+                if len(diff_lines) > 150:
+                    diff_lines = diff_lines[:150]
+                    diff_lines.append(
+                        "... [diff truncated at 150 lines; structure in Codebase Structure Context]"
+                    )
                 diff_text = "\n".join(diff_lines)
                 return f"### {path}\n{header_section}```diff\n{diff_text}\n```"
 
@@ -1021,8 +1128,10 @@ def gather_code_materials(
             if f not in source_files:
                 source_files.append(f)
 
+    db_path = repo_root / ".claude" / "codebase.db"
+    db_path_arg = db_path if db_path.exists() else None
     for f in source_files[:15]:
-        sections.append(_render_source_file(f, repo_root, sprint=sprint))
+        sections.append(_render_source_file(f, repo_root, sprint=sprint, db_path=db_path_arg))
 
     # Compute the insertion anchor so the banner (if any) stays first.
     anchor = 1 if banner else 0
@@ -2455,6 +2564,8 @@ def _materials_breakdown(materials: str) -> dict:
             totals["file_list"] += tokens
         elif "codebase" in first_line or "codegraph" in first_line or "structure context" in first_line:
             totals["codegraph"] += tokens
+        elif "test file —" in first_line and "cases" in first_line:
+            totals["source_files"] += tokens  # compressed test file counts as source
         elif any(ext in first_line for ext in (".rs", ".py", ".js", ".ts", ".go", ".java")):
             totals["source_files"] += tokens
         else:

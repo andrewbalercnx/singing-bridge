@@ -178,8 +178,16 @@ def _format_token_table(summaries: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _load_format_reference() -> str:
-    """Return the most recent retrospective as a format example (truncated)."""
+def _load_format_reference(sprint_count: int) -> str:
+    """Return the most recent multi-sprint retrospective as a format example.
+
+    Skipped for single-sprint runs: the most-recent retro is likely also a
+    single-sprint document (or a multi-sprint one with different scope), and
+    feeding it as a format reference causes the model to produce a cross-sprint
+    summary rather than a per-sprint analysis.
+    """
+    if sprint_count == 1:
+        return ""
     retros = sorted(_RETRO_DIR.glob("COUNCIL_RETROSPECTIVE_*.md"))
     if not retros:
         return ""
@@ -194,7 +202,7 @@ def _build_prompt(summaries: list[dict], sprint_range: str) -> str:
     lens_table = _format_lens_table(summaries)
     high_findings = _format_high_findings(summaries)
     token_table = _format_token_table(summaries)
-    format_ref = _load_format_reference()
+    format_ref = _load_format_reference(len(summaries))
 
     format_section = ""
     if format_ref:

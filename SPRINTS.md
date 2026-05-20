@@ -892,3 +892,78 @@ _Backwards compatibility_
 - No `binary(ws_accompaniment)` override remaining in nextest.toml
 
 **Status:** IN PROGRESS
+
+---
+
+## Sprint 27: Security + Critical Debt Triage
+
+**Goal:** Close the live security gap in the library page and harden the upload pipeline, while formally resolving the findings tracker backlog accumulated across Sprints 4–26.
+
+**Deliverables:**
+- Bulk-sweep Sprints 4, 8, 9 findings trackers (all-OPEN ghost trackers; code has evolved beyond them — verify and mark ADDRESSED or WONTFIX)
+- Fix upload resource bounds: add `DefaultBodyLimit` middleware to library asset upload routes; add corresponding byte-cap in sidecar for `/rasterise`, `/synthesise`, `/extract-midi`, `/render-score`, `/midi-to-musicxml`
+- Audit `AccompanimentPlay` ownership: confirm `fetch_and_validate_variant` scopes both asset and variant to `teacher_id`; add integration test asserting cross-teacher play is rejected
+- Restore `production` environment gate in CI deploy job (Sprint 13 #68): add `environment: production` to the deploy job in `.github/workflows/ci.yml`; this requires a GitHub environment with a manual approval rule
+- Fix ADR-0002 PostgreSQL onboarding: add schema grant steps for `sb_app` role; add password-generation standard reference (Sprint 18 #52, #53)
+- Document accepted-risk items: sidecar `securityContext`, backup storage shared-key auth (Sprint 16 #55, #58) — either fix or mark WONTFIX with owner-agreed rationale
+
+**Exit criteria:**
+- All Sprints 4, 8, 9 findings have non-OPEN status (ADDRESSED or WONTFIX) with resolution notes
+- `POST /teach/:slug/library/assets` returns 413 for files > configurable cap; sidecar returns INVALID_INPUT for oversized uploads
+- Cross-teacher `AccompanimentPlay` integration test passes
+- Deploy to production requires manual approval via GitHub environment gate
+- ADR-0002 updated; new hire can provision a local PostgreSQL DB from the ADR alone without errors
+
+**Status:** PENDING
+
+---
+
+## Sprint 29: Test Infrastructure — JS Utilities, Sidecar, and Regression Guards
+
+**Goal:** Add automated test coverage for the audio capture pipeline (untested core value) and the sidecar endpoints (untested cross-language interface), and add regression guards for the accompaniment pipeline end-to-end.
+
+**Deliverables:**
+- Export and test `pitch-engine.js`: pitch detection algorithm, candidate filtering, confidence thresholds
+- Export and test `recorder.js` and `recording-gate.js`: lifecycle events (start/stop/error), gate open/close transitions, silence detection
+- Sidecar endpoint tests (in `sidecar/tests/test_app.py`): one happy-path + one error-path test per endpoint for `/rasterise`, `/render-score`, `/bar-coords`, `/midi-to-musicxml`, `/synthesise`; use small synthetic fixtures (tiny valid PDF, 2-bar MIDI)
+- Rust integration test: `AccompanimentPlay` with `respect_repeats=true` → client receives `respect_repeats: Some(true)` in WS state
+- `ChattingMode` teacher-side non-relay invariant test (Sprint 20 #48)
+- `rasteriseBtn.disabled` initialisation from `detail.has_midi === false` in `expandAsset` (Sprint 13 #70)
+- `home.js` unit tests: form validation, localStorage read/write, query-param pre-fill (Sprint 26 #51)
+
+**Exit criteria:**
+- `pitch-engine`, `recorder`, `recording-gate` each have ≥ 5 passing tests covering their primary invariants
+- Sidecar test suite covers all 8 active endpoints with at least happy-path + 401 cases
+- All three Rust regression tests pass in CI
+- `home.js` test file exists with ≥ 8 cases
+- Total JS test count increases by ≥ 40; CI test runtime stays under 3 minutes for the full JS suite
+
+**Status:** PENDING
+
+---
+
+## Sprint 30: Code Quality and Documentation Debt
+
+**Goal:** Pay down accumulated function-size violations, stale documentation, and minor code-quality items so future sprints start from a clean baseline.
+
+**Deliverables:**
+- Extract `_correct_key_signature_pitches` in `sidecar/app.py` into ≤ 3 focused helpers (Sprint 17 #62)
+- Extract `extract_measure_coords` barline-boundary logic into a separate function (Sprint 17 #63)
+- Split `validate_and_reserve` in `server/src/http/test_peer.rs` into sub-functions (Sprint 25 #70)
+- Fix `replace_db_name` fallback branch: preserve `?query` segment when URL is non-parseable (Sprint 20 #47)
+- Update `db.rs` file header `Exports` list to include `test_helpers`, `replace_db_name`, `TestDb`, `make_test_db` (Sprint 20 #50)
+- Add `SAFETY` comment correction in `config.rs` `parse_env_missing_database_url_errors` (Sprint 19 #45)
+- Fix `ROOM_KEY` global scope leak in `home.js` (Sprint 26 #49)
+- Remove dead CSS rule `.student-join__row` in `home.css` (Sprint 26 #50)
+- Migrate `session_log.rs` inline test fixture to shared `TestDb` helper (Sprint 20 #52)
+- Add `SameSite=Strict` assertion to session-issuance test in `http_test_peer.rs` (Sprint 25 #74)
+- Sweep and close all remaining OPEN findings in Sprints 15–20, 25–26; update tracker to ≤ 10 total OPEN across all sprints
+
+**Exit criteria:**
+- All three oversized functions split; each resulting function is ≤ 30 lines
+- `replace_db_name` query-string preservation confirmed by unit test
+- `home.js` wrapped in IIFE (no globals leaked); CSS dead rule removed
+- All remaining Sprints 15–20, 25–26 findings have non-OPEN status
+- `cargo test` and `npm test` both pass with no new failures
+
+**Status:** PENDING

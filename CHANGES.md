@@ -20,7 +20,7 @@
 - `server/tests/common/mod.rs` — `seed_accompaniment_asset` collapsed from 2 sequential INSERTs to 1 CTE round-trip
 - `Documentation/conventions.md` — new: documents local / CI / production database environments, credential model, TestDb harness, template DB advisory-lock pattern
 
-**Commit:** `TBD`
+**Commit:** `bbb77e7`
 
 ## Sprint 26: Accompaniment Drawer Lobby Mode — 2026-05-07
 

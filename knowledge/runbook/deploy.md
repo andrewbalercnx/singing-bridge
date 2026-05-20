@@ -220,6 +220,30 @@ az containerapp update \
 curl -sf https://singing.rcnx.io/healthz
 ```
 
+## Production Environment Gate
+
+The CI deploy job requires a GitHub environment named `production` with at least one required reviewer. This gate means every push to `main` that passes tests requires a human to approve the deploy in the GitHub Actions UI before the deployment runs.
+
+**Setup (one-time, repo admin):**
+1. Go to repository Settings → Environments → New environment.
+2. Name it exactly `production` (case-sensitive).
+3. Under "Deployment protection rules", enable "Required reviewers" and add at least one reviewer.
+4. Save.
+
+**Failure mode:** If the `production` environment does not exist in GitHub, the deploy job will fail immediately with: `could not find environment: production`. The fix is to create the environment (step 1–4 above), then re-run the workflow.
+
+**Approving a deploy:** When a push to `main` triggers the workflow and tests pass, the deploy job shows as "Waiting" in the Actions UI. Navigate to the run, click "Review deployments", select `production`, and click "Approve and deploy".
+
+## Container Security Posture
+
+Both the server and sidecar containers run with the following security context (enforced in `infra/bicep/container-app.bicep`):
+- `runAsNonRoot: true` — containers must not run as root.
+- `allowPrivilegeEscalation: false` — prevents setuid/setgid privilege escalation.
+
+The server container additionally runs as `runAsUser: 65532` (nobody/65532 UID).
+
+These settings must not be removed. If a container image change requires root, escalation, or a specific UID, update the Bicep definition with an ADR explaining the requirement.
+
 ## Monitoring
 
 ```bash

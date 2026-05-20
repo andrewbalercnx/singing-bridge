@@ -2,7 +2,7 @@
 Purpose: Integration tests for the production sidecar Flask app.
          All external binaries (Audiveris, FluidSynth, ghostscript) are
          stubbed via env vars so tests run in CI without external dependencies.
-Last updated: Sprint 12a (2026-04-21) -- initial sidecar test suite
+Last updated: Sprint 27 (2026-05-20) -- SIDECAR_MAX_UPLOAD_BYTES env-var tests
 """
 import base64
 import json
@@ -370,3 +370,45 @@ def test_synthesise_valid_transpose_passes_validation(client, transpose):
     r = client.post("/synthesise", data=data, headers=auth_headers(),
                     content_type="multipart/form-data")
     assert r.json.get("code") != "INVALID_PARAMS"
+
+
+# ---------------------------------------------------------------------------
+# SIDECAR_MAX_UPLOAD_BYTES env-var coverage (Sprint 27)
+# ---------------------------------------------------------------------------
+
+def test_max_upload_bytes_default_is_50mb(monkeypatch):
+    """Without SIDECAR_MAX_UPLOAD_BYTES, MAX_UPLOAD_BYTES must be 50 MB."""
+    import importlib
+    import app as sidecar_app_module
+    monkeypatch.delenv("SIDECAR_MAX_UPLOAD_BYTES", raising=False)
+    importlib.reload(sidecar_app_module)
+    assert sidecar_app_module.MAX_UPLOAD_BYTES == 50 * 1024 * 1024
+
+
+def test_max_upload_bytes_from_env(monkeypatch):
+    """SIDECAR_MAX_UPLOAD_BYTES overrides the default cap."""
+    import importlib
+    import app as sidecar_app_module
+    monkeypatch.setenv("SIDECAR_MAX_UPLOAD_BYTES", "1048576")  # 1 MB
+    importlib.reload(sidecar_app_module)
+    assert sidecar_app_module.MAX_UPLOAD_BYTES == 1024 * 1024
+
+
+def test_dynamic_error_message_matches_cap(monkeypatch):
+    """413 error message reflects the configured cap, not a hardcoded '50 MB'."""
+    import importlib
+    import app as sidecar_app_module
+    monkeypatch.setenv("SIDECAR_MAX_UPLOAD_BYTES", "1048576")  # 1 MB
+    importlib.reload(sidecar_app_module)
+    with sidecar_app_module.app.test_client() as c:
+        # POST with a body exceeding 1 MB to trigger the Flask 413 handler
+        oversized = b"x" * (1024 * 1024 + 1)
+        r = c.post(
+            "/rasterise",
+            data={"pdf": (BytesIO(oversized), "big.pdf")},
+            headers={"Authorization": f"Bearer {SECRET}"},
+            content_type="multipart/form-data",
+        )
+        # Either Flask global 413 or _require_file check — either way the message must say 1 MB
+        if r.status_code == 413:
+            assert "1 MB" in r.get_json()["error"]

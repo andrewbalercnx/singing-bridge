@@ -117,6 +117,10 @@ pub struct TestOpts {
     pub test_peer_script: Option<String>,
     /// Disable test-peer routes (default: enabled in dev_default).
     pub test_peer: Option<bool>,
+    /// Override library asset upload cap (default: config dev_default = 50 MB).
+    /// Use a small value in tests that need to exercise the size-limit gate without
+    /// actually sending large bodies.
+    pub accomp_upload_max_bytes: Option<u64>,
 }
 
 impl Default for TestOpts {
@@ -135,6 +139,7 @@ impl Default for TestOpts {
             sidecar_url: None,
             test_peer_script: Some("echo".to_string()),
             test_peer: None,
+            accomp_upload_max_bytes: None,
         }
     }
 }
@@ -308,6 +313,9 @@ pub async fn spawn_app_with(opts: TestOpts) -> TestApp {
     }
     if let Some(tp) = opts.test_peer {
         config.test_peer = tp;
+    }
+    if let Some(cap) = opts.accomp_upload_max_bytes {
+        config.accomp_upload_max_bytes = cap;
     }
 
     let pool = init_pool(&db_url).await.unwrap();

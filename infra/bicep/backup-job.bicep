@@ -2,7 +2,7 @@
 // Purpose: Manual Container App Job for consistent SQLite backup to Azure Blob Storage.
 // Role: Ops tooling — triggered manually or by CI; not in the critical path.
 // Exports: jobName, jobId
-// Last updated: Sprint 16 (2026-04-23) -- initial
+// Last updated: Sprint 27 (2026-05-20) -- disable shared-key auth (Sprint 16 #55)
 
 param location string = resourceGroup().location
 param jobName string = 'sb-backup-job'
@@ -29,6 +29,7 @@ resource backupStorageAccount 'Microsoft.Storage/storageAccounts@2023-01-01' = {
     minimumTlsVersion: 'TLS1_2'
     supportsHttpsTrafficOnly: true
     allowBlobPublicAccess: false
+    allowSharedKeyAccess: false
     networkAcls: {
       defaultAction: 'Deny'
       // Allow traffic from the Container Apps environment subnet so the backup

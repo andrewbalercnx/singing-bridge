@@ -4,7 +4,7 @@
 // Invariants: CF IP allow-list codified in ipSecurityRestrictions (not a runbook step).
 //             Ingress restricted to Cloudflare published IP ranges only.
 //             SB_DATABASE_URL wired via Key Vault reference (sbapp credential).
-// Last updated: Sprint 19 (2026-04-25) -- remove NFS storage; PostgreSQL via SB_DATABASE_URL
+// Last updated: Sprint 27 (2026-05-20) -- sidecar securityContext (runAsNonRoot, allowPrivilegeEscalation: false); server adds allowPrivilegeEscalation: false
 
 param location string = resourceGroup().location
 param environmentName string = 'sb-env'
@@ -132,6 +132,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
           securityContext: {
             runAsNonRoot: true
             runAsUser: 65532
+            allowPrivilegeEscalation: false
           }
           probes: [
             {
@@ -155,6 +156,10 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
             { name: 'SIDECAR_SECRET', secretRef: 'sb-sidecar-secret' }
           ]
           resources: { cpu: json('1.0'), memory: '2Gi' }
+          securityContext: {
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+          }
         }
       ]
     }

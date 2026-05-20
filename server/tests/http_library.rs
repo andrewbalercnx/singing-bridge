@@ -1008,25 +1008,106 @@ async fn upload_null_magic_rejected_422() {
 }
 
 // ---------------------------------------------------------------------------
-// Test 26 — Content-Length > 50 MB → 413 payload_too_large
+// Test 26 — Content-Length > cap → 413; Content-Length = cap → not 413
+// Threshold is read from app config to avoid duplicating the magic number.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn upload_content_length_over_limit_413() {
     let app = common::spawn_app().await;
     let cookie = app.signup_teacher("t@test.com", "room-a").await;
-    let over_limit: u64 = 50 * 1024 * 1024 + 1;
+    let cap = app.state.config.accomp_upload_max_bytes;
+
+    // cap+1: must be rejected with 413 before the handler writes anything.
     let r = app.client
         .post(app.url("/teach/room-a/library/assets"))
         .header("cookie", format!("sb_session={cookie}"))
         .header("x-title", "Big")
-        .header("content-length", over_limit.to_string())
+        .header("content-length", (cap + 1).to_string())
         .send()
         .await
         .unwrap();
     assert_eq!(r.status(), 413);
     let body: serde_json::Value = r.json().await.unwrap();
     assert_eq!(body["code"], "payload_too_large");
+
+    // Assert no asset row was created — the framework gate fired before the handler.
+    let teacher_id: i64 =
+        sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-a'")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    let (asset_count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM accompaniment_assets WHERE teacher_id = $1")
+            .bind(teacher_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(asset_count, 0, "no asset should be stored after a 413");
+
+    // cap exactly: must NOT be rejected with 413 (boundary is exclusive on the reject side).
+    // The request has no actual body bytes so it will fail at magic detection (422/422),
+    // but the important invariant is the status is not 413.
+    let r = app.client
+        .post(app.url("/teach/room-a/library/assets"))
+        .header("cookie", format!("sb_session={cookie}"))
+        .header("x-title", "Big")
+        .header("content-length", cap.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(r.status(), 413, "content-length == cap should not be rejected by the size gate");
+
+    app.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// Test 26b — Chunked upload > cap → 413; no asset stored
+// Uses a tiny cap (2 KB) via TestOpts so the test body is small.
+// DefaultBodyLimit::max(N) applies to chunked transfers without Content-Length.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn upload_chunked_over_limit_413() {
+    // Use a 2 KB cap so the test body stays tiny (no need to send 50 MB).
+    let tiny_cap: u64 = 2048;
+    let app = common::spawn_app_with(common::TestOpts {
+        accomp_upload_max_bytes: Some(tiny_cap),
+        ..Default::default()
+    })
+    .await;
+    let cookie = app.signup_teacher("t@test.com", "room-a").await;
+
+    // Send a streaming body without a Content-Length header (chunked transfer encoding).
+    // Using wrap_stream forces reqwest to use chunked encoding instead of setting Content-Length.
+    let oversized: Vec<u8> = vec![0u8; tiny_cap as usize + 512];
+    let stream = futures::stream::once(async move {
+        Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from(oversized))
+    });
+    let r = app.client
+        .post(app.url("/teach/room-a/library/assets"))
+        .header("cookie", format!("sb_session={cookie}"))
+        .header("x-title", "Chunked Big")
+        .body(reqwest::Body::wrap_stream(stream))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 413, "chunked oversized body must be rejected with 413");
+
+    // Assert no asset row was created — the framework gate fired before the handler.
+    let teacher_id: i64 =
+        sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-a'")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    let (asset_count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM accompaniment_assets WHERE teacher_id = $1")
+            .bind(teacher_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(asset_count, 0, "no asset should be stored after a chunked 413");
+
     app.shutdown().await;
 }
 

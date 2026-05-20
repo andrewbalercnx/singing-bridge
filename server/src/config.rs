@@ -8,13 +8,18 @@
 //             SB_DATABASE_URL must include sslmode=verify-full and must not be localhost.
 //             SB_DATABASE_URL is always required (no fallback) — server refuses to start without it.
 //             Secure cookie flag only omitted when dev=true.
-// Last updated: Sprint 25 (2026-04-27) -- fix prod_missing_turn_secret_errors test to use prod_base
+//             accomp_upload_max_bytes: 1..=200 MB in prod (SB_UPLOAD_MAX_BYTES env var).
+//             migrate_url (SB_MIGRATE_URL) must include sslmode=verify-full in prod if set.
+// Last updated: Sprint 27 (2026-05-20) -- SB_UPLOAD_MAX_BYTES configurable; migrate URL TLS check
 
 use std::net::SocketAddr;
 
 use url::Url;
 
 use crate::auth::secret::SecretString;
+
+const DEFAULT_ACCOMP_UPLOAD_MAX_BYTES: u64 = 50 * 1024 * 1024; // 50 MB
+const MAX_ACCOMP_UPLOAD_MAX_BYTES: u64 = 200 * 1024 * 1024; // 200 MB ceiling
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -146,7 +151,7 @@ impl Config {
             sidecar_url: Url::parse("http://127.0.0.1:5050").expect("static sidecar url"),
             sidecar_secret: SecretString::new("dev-sidecar-secret"),
             sidecar_host_allowlist: vec![],
-            accomp_upload_max_bytes: 50 * 1024 * 1024,
+            accomp_upload_max_bytes: DEFAULT_ACCOMP_UPLOAD_MAX_BYTES,
             media_token_ttl_secs: 3600,
             test_peer: true,
             test_peer_script: None,
@@ -288,7 +293,10 @@ impl Config {
             sidecar_url,
             sidecar_secret,
             sidecar_host_allowlist,
-            accomp_upload_max_bytes: 50 * 1024 * 1024,
+            accomp_upload_max_bytes: std::env::var("SB_UPLOAD_MAX_BYTES")
+                .unwrap_or_else(|_| DEFAULT_ACCOMP_UPLOAD_MAX_BYTES.to_string())
+                .parse::<u64>()
+                .map_err(|e| ConfigError::Invalid("SB_UPLOAD_MAX_BYTES", format!("{e}")))?,
             media_token_ttl_secs: std::env::var("SB_MEDIA_TOKEN_TTL_SECS")
                 .unwrap_or_else(|_| "3600".into())
                 .parse()
@@ -304,6 +312,14 @@ impl Config {
     }
 }
 
+/// Returns true if the URL query string contains exactly `sslmode=verify-full`.
+/// Parses as a query-parameter token to avoid substring false-positives.
+fn has_sslmode_verify_full(url: &str) -> bool {
+    url.find('?').map_or(false, |idx| {
+        url[idx + 1..].split('&').any(|p| p == "sslmode=verify-full")
+    })
+}
+
 fn validate_prod_config(c: &Config) -> Result<(), ConfigError> {
     if c.base_url.scheme() != "https" {
         return Err(ConfigError::HttpsRequired);
@@ -317,11 +333,7 @@ fn validate_prod_config(c: &Config) -> Result<(), ConfigError> {
         ));
     }
     // Require verified TLS for production database connections.
-    // Parse sslmode as a complete query parameter to avoid substring false-positives.
-    let has_verify_full = c.db_url.find('?').map_or(false, |idx| {
-        c.db_url[idx + 1..].split('&').any(|p| p == "sslmode=verify-full")
-    });
-    if !has_verify_full {
+    if !has_sslmode_verify_full(&c.db_url) {
         return Err(ConfigError::Invalid(
             "SB_DATABASE_URL",
             "production database URL must include sslmode=verify-full".into(),
@@ -336,6 +348,15 @@ fn validate_prod_config(c: &Config) -> Result<(), ConfigError> {
             "SB_DATABASE_URL",
             "production database URL must not point at localhost".into(),
         ));
+    }
+    // Migrate URL (if set) must also use sslmode=verify-full in prod.
+    if let Some(ref mu) = c.migrate_url {
+        if !has_sslmode_verify_full(mu) {
+            return Err(ConfigError::Invalid(
+                "SB_MIGRATE_URL",
+                "production migrate URL must include sslmode=verify-full".into(),
+            ));
+        }
     }
     let secret = c
         .turn_shared_secret
@@ -365,6 +386,19 @@ fn validate_prod_config(c: &Config) -> Result<(), ConfigError> {
         return Err(ConfigError::Invalid(
             "SB_TEST_PEER",
             "test_peer must not be enabled in production".into(),
+        ));
+    }
+    // Upload cap must be in a sensible range to prevent misconfiguration.
+    if c.accomp_upload_max_bytes == 0 {
+        return Err(ConfigError::Invalid(
+            "SB_UPLOAD_MAX_BYTES",
+            "must be greater than 0".into(),
+        ));
+    }
+    if c.accomp_upload_max_bytes > MAX_ACCOMP_UPLOAD_MAX_BYTES {
+        return Err(ConfigError::Invalid(
+            "SB_UPLOAD_MAX_BYTES",
+            format!("must not exceed {} bytes (200 MB)", MAX_ACCOMP_UPLOAD_MAX_BYTES),
         ));
     }
     Ok(())
@@ -586,5 +620,54 @@ mod tests {
             matches!(result, Err(ConfigError::Missing("SB_DATABASE_URL"))),
             "expected Missing(SB_DATABASE_URL), got {result:?}"
         );
+    }
+
+    #[test]
+    fn prod_upload_max_zero_errors() {
+        let mut c = prod_base(true);
+        c.accomp_upload_max_bytes = 0;
+        let err = validate_prod_config(&c).unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid("SB_UPLOAD_MAX_BYTES", _)));
+    }
+
+    #[test]
+    fn prod_upload_max_over_ceiling_errors() {
+        let mut c = prod_base(true);
+        c.accomp_upload_max_bytes = MAX_ACCOMP_UPLOAD_MAX_BYTES + 1;
+        let err = validate_prod_config(&c).unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid("SB_UPLOAD_MAX_BYTES", _)));
+    }
+
+    #[test]
+    fn prod_upload_max_at_ceiling_passes() {
+        let mut c = prod_base(true);
+        c.accomp_upload_max_bytes = MAX_ACCOMP_UPLOAD_MAX_BYTES;
+        assert!(validate_prod_config(&c).is_ok());
+    }
+
+    #[test]
+    fn prod_migrate_url_require_errors() {
+        let mut c = prod_base(true);
+        c.migrate_url = Some(
+            "postgres://sbmigrate:pass@vvp-postgres.postgres.database.azure.com/singing_bridge?sslmode=require".to_string(),
+        );
+        let err = validate_prod_config(&c).unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid("SB_MIGRATE_URL", _)));
+    }
+
+    #[test]
+    fn prod_migrate_url_verify_full_passes() {
+        let mut c = prod_base(true);
+        c.migrate_url = Some(
+            "postgres://sbmigrate:pass@vvp-postgres.postgres.database.azure.com/singing_bridge?sslmode=verify-full".to_string(),
+        );
+        assert!(validate_prod_config(&c).is_ok());
+    }
+
+    #[test]
+    fn prod_migrate_url_absent_passes() {
+        let mut c = prod_base(true);
+        c.migrate_url = None;
+        assert!(validate_prod_config(&c).is_ok());
     }
 }

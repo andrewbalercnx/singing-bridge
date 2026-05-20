@@ -36,24 +36,32 @@ Promote `vvp-postgres` to a **shared, governed, multi-project PostgreSQL asset**
 
 **Adding a new project (self-contained procedure):**
 
+```bash
+# Step 0 — generate strong passwords (run separately for each role; use different values)
+openssl rand -hex 32
+```
+
 ```sql
 -- Run as vvpadmin on the postgres maintenance database
 -- Precondition: database must first be created by Bicep (shared-postgres.bicep pattern)
-CREATE ROLE <project>migrate LOGIN PASSWORD '<strong-password-A>';
+CREATE ROLE <project>migrate LOGIN PASSWORD '<password-A>';
 GRANT CONNECT ON DATABASE <project_db> TO <project>migrate;
 REVOKE CONNECT ON DATABASE postgres FROM <project>migrate;
 
-CREATE ROLE <project>app LOGIN PASSWORD '<strong-password-B>';
+CREATE ROLE <project>app LOGIN PASSWORD '<password-B>';
 GRANT CONNECT ON DATABASE <project_db> TO <project>app;
 REVOKE CONNECT ON DATABASE postgres FROM <project>app;
 REVOKE CONNECT ON DATABASE <project_db> FROM PUBLIC;
 ```
 
 ```bash
-# Connect to <project_db> as <project>migrate and set default privileges
-psql "postgres://<project>migrate:<pw-A>@vvp-postgres.postgres.database.azure.com/<project_db>?sslmode=require" <<'SQL'
+# Connect to <project_db> as <project>migrate and set default privileges + schema access
+# Note: sslmode=verify-full is required; the server enforces this at startup.
+psql "postgres://<project>migrate:<pw-A>@vvp-postgres.postgres.database.azure.com/<project_db>?sslmode=verify-full" <<'SQL'
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO <project>app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO <project>app;
+-- Required in PG 15+: grant USAGE on the schema itself so <project>app can see tables.
+GRANT USAGE ON SCHEMA public TO <project>app;
 SQL
 
 # Store in Key Vault

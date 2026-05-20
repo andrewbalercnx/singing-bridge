@@ -7,7 +7,7 @@
 //             Cache-Control: no-store. /healthz body is fixed JSON.
 //             /api/dev-blob/* is only compiled and mounted in debug builds + dev mode.
 //             /api/media/:token is public — the token itself is the auth.
-// Last updated: Sprint 29 (2026-05-10) -- score render status + startup recovery
+// Last updated: Sprint 27 (2026-05-20) -- DefaultBodyLimit::max on library asset upload
 
 pub mod dashboard;
 pub mod health;
@@ -41,6 +41,7 @@ use crate::state::AppState;
 
 pub fn router(state: Arc<AppState>) -> Router {
     let dev = state.config.dev;
+    let upload_max = state.config.accomp_upload_max_bytes as usize;
     #[allow(unused_mut)]
     let mut r = Router::new()
         .route("/signup", get(login::get_signup_form))
@@ -58,7 +59,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/teach/:slug/library", get(library::get_library_page))
         .route("/teach/:slug/library/assets",
             get(library::list_assets)
-            .post(library::post_asset).layer(DefaultBodyLimit::disable()))
+            .post(library::post_asset).layer(DefaultBodyLimit::max(upload_max)))
         .route("/teach/:slug/library/assets/:id",
             get(library::get_asset).delete(library::delete_asset))
         .route("/teach/:slug/library/assets/:id/parts", post(library::post_parts))

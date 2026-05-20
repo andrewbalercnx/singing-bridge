@@ -7,9 +7,9 @@ Exports: Flask app (WSGI entry point)
 Depends: flask, pipeline, ghostscript (gs), Audiveris (Java), FluidSynth
 Invariants: Every non-/healthz endpoint requires Authorization: Bearer <SIDECAR_SECRET>.
             SIDECAR_SECRET must be set at startup; missing → process exits.
-            Upload size is capped at MAX_UPLOAD_BYTES before processing.
+            Upload size is capped at MAX_UPLOAD_BYTES (env: SIDECAR_MAX_UPLOAD_BYTES) before processing.
             All temp files are cleaned up even on error.
-Last updated: Sprint 26 (2026-05-18) -- add /midi-to-musicxml endpoint (music21 MIDI→MusicXML + parts list)
+Last updated: Sprint 27 (2026-05-20) -- SIDECAR_MAX_UPLOAD_BYTES env var; dynamic error message
 """
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ if not _secret:
 
 PIANO_SF2 = os.environ.get("PIANO_SF2", "/opt/sf2/piano.sf2")
 
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
+MAX_UPLOAD_BYTES = int(os.environ.get("SIDECAR_MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
 MAX_PAGES = 40
 MAX_DPI = 300
 MIN_DPI = 1
@@ -96,7 +96,8 @@ def _require_file(field: str):
     if data is None:
         return None, error_resp("INVALID_PARAMS", f"Missing field: {field}", 422)
     if len(data) > MAX_UPLOAD_BYTES:
-        return None, error_resp("PAYLOAD_TOO_LARGE", "Upload exceeds 50 MB", 413)
+        mb = MAX_UPLOAD_BYTES // (1024 * 1024)
+        return None, error_resp("PAYLOAD_TOO_LARGE", f"Upload exceeds {mb} MB", 413)
     return data, None
 
 
@@ -673,7 +674,8 @@ def _midi_to_bar_timings(midi_path: Path) -> list[dict]:
 
 @app.errorhandler(413)
 def payload_too_large(e):
-    return error_resp("PAYLOAD_TOO_LARGE", "Upload exceeds 50 MB", 413)
+    mb = MAX_UPLOAD_BYTES // (1024 * 1024)
+    return error_resp("PAYLOAD_TOO_LARGE", f"Upload exceeds {mb} MB", 413)
 
 
 if __name__ == "__main__":

@@ -222,6 +222,17 @@ state machine and the `RECURRING` auto-demotion rule.
   the full header block when debugging a hung or UNAVAILABLE
   reviewer. Default output is terse for cheap eyeballing of steady-
   state runs.
+- **Infra round budget:** Infrastructure-heavy sprints (Azure Bicep,
+  Docker Compose, database migrations, CI pipeline changes) consistently
+  require 5–6 rounds. Budget for this when planning — do not combine
+  a large infra change with a significant feature in the same sprint.
+  Use `--auto-lenses` on infra code reviews to suppress domain when
+  domain findings are not materialising.
+- **Cross-sprint WONTFIX carry-forward:** When starting a sprint that
+  touches code reviewed in a prior sprint, pass
+  `--prior-sprint-wontfix <N>` to `council-review.py`. This surfaces
+  any prior WONTFIX decisions to the consolidator so re-raised findings
+  are flagged as intentional recurrence vs. oversight.
 
 ## Permissions (pre-authorised)
 

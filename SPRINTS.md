@@ -967,3 +967,24 @@ _Backwards compatibility_
 - `cargo test` and `npm test` both pass with no new failures
 
 **Status:** PENDING
+
+## Sprint 31: Council Materials Token Compression
+
+**Goal:** Reduce council review token cost by replacing raw source-file excerpts with codegraph-structured summaries for non-critical files, cutting the source-file share of the materials budget from 66% to ≤40%.
+
+**Background:** S26 token audit shows source files consume 66% of the materials budget per member per round (24,669 / 37,402 tokens). Codegraph contributes only 217 tokens (1%) despite being capable of compressing any file to imports/exports/dependents/signature. This is the dominant cost driver across all council reviews.
+
+**Deliverables:**
+- Modify `scripts/council-review.py` materials builder to classify files as "critical" (in the diff) vs. "context" (referenced but not changed)
+- For context files: replace raw source excerpts with `codegraph_context_for` output (imports, exports, dependents, key signatures)
+- For critical files (in diff): keep raw excerpts as today
+- Pass file listing only for files in the diff (not the full project listing)
+- Add `--verbose` metrics output showing critical vs. context token split
+- Baseline and post-change comparison using `--verbose` on a representative sprint review
+
+**Exit criteria:**
+- Source-file tokens ≤ 40% of total materials in a representative round (down from 66%)
+- Council review quality unchanged — no regression in finding count or severity vs. pre-change baseline
+- `python3 scripts/token-audit.py --update-baseline` passes with new baseline
+
+**Status:** PENDING

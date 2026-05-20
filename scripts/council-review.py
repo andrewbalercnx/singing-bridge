@@ -1045,10 +1045,10 @@ def gather_code_materials(
 # ---------------------------------------------------------------------------
 
 
-def _round_context(round_num: int) -> str:
+def _round_context(round_num: int, review_type: str = "code") -> str:
     if round_num == 1:
         return "This is the first review of this plan."
-    return (
+    base = (
         f"This is round {round_num}. The artifact has been revised to address "
         f"findings from previous rounds.\n\n"
         f"FOCUS on:\n"
@@ -1058,6 +1058,15 @@ def _round_context(round_num: int) -> str:
         f"unless the fix is demonstrably incomplete. Do NOT introduce novel concerns "
         f"about previously-reviewed sections that haven't changed."
     )
+    if review_type == "plan" and round_num >= 2:
+        base += (
+            "\n\nFor findings that addressed spec errors (wrong formula, "
+            "incorrect design, invalid algorithm): verify the PLAN DOCUMENT "
+            "ITSELF was updated to reflect the correct spec — not just that "
+            "the implementation was fixed. If the plan still shows the wrong "
+            "spec, the finding is not adequately addressed."
+        )
+    return base
 
 
 def _compact_tracker_content(tracker_content: str) -> str:
@@ -1233,7 +1242,7 @@ def build_council_prompt(
 
 ## Review Instructions
 This is a {review_type_label} review for Sprint {sprint}: {title} (Round {round_num}).
-{_round_context(round_num)}
+{_round_context(round_num, review_type)}
 {_tracker_section(tracker_content, round_num)}
 {_council_output_format(role, label, sprint, round_num, review_type_label)}"""
 
@@ -1246,6 +1255,7 @@ def build_consolidator_prompt(
     member_labels: dict[str, str],
     tracker_content: str | None = None,
     escalation_note: str | None = None,
+    prior_wontfix_section: str | None = None,
 ) -> tuple[str, str]:
     """Build system + user prompts for the consolidator."""
     review_type_cap = "Plan" if review_type == "plan" else "Code"
@@ -1273,6 +1283,7 @@ def build_consolidator_prompt(
         round_num=round_num,
         successful_count=successful_count,
         assessment_sections=assessment_sections,
+        prior_wontfix_section=prior_wontfix_section,
     )
     return system_prompt, user_prompt
 
@@ -1327,6 +1338,7 @@ def _consolidator_user_prompt(
     *, all_reviews: str, tracker_section: str, escalation_section: str,
     review_type: str, review_type_cap: str, sprint: str, title: str,
     round_num: int, successful_count: int, assessment_sections: str,
+    prior_wontfix_section: str | None = None,
 ) -> str:
     """Sprint 6 R2 #26: extracted from build_consolidator_prompt so
     the public function stays under the 60-line complexity guideline."""
@@ -1341,10 +1353,11 @@ def _consolidator_user_prompt(
         if review_type == "code"
         else ""
     )
+    prior_wontfix_block = f"\n{prior_wontfix_section}\n" if prior_wontfix_section else ""
     return f"""## Council Reviews
 
 {all_reviews}
-{tracker_section}{escalation_section}
+{tracker_section}{escalation_section}{prior_wontfix_block}
 ## Consolidation Instructions
 
 1. **Identify overlapping concerns**: Merge findings on the same underlying issue across experts.
@@ -1423,6 +1436,52 @@ def _call_member(
         timeout=timeout,
         review_mode=review_mode,
     )
+
+
+def _emit_sprint_size_warning(
+    all_findings: list[dict], round_num: int, threshold: int,
+) -> None:
+    high_open = [f for f in all_findings if f.get("severity") == "High" and f.get("status") == "OPEN"]
+    resolved = [f for f in all_findings if f.get("status") in ("ADDRESSED", "VERIFIED", "WONTFIX")]
+    if len(high_open) >= threshold and len(resolved) == 0:
+        print()
+        print(f"  ⚠  SPRINT SIZE WARNING: {len(high_open)} High findings open, 0 resolved.")
+        print(f"     If these span independent subsystems, consider splitting the sprint.")
+        print(f"     (Threshold: {threshold} — adjust sprint_size_high_warning_threshold in council-config.json)")
+
+
+def _load_prior_wontfix_summary(sprint: str, findings_dir: Path) -> str | None:
+    path = findings_dir / f"FINDINGS_Sprint{sprint}.md"
+    if not path.exists():
+        print(f"  WARNING: Prior sprint findings not found: {path}", file=sys.stderr)
+        return None
+    rows = []
+    for line in path.read_text().splitlines():
+        if not re.match(r"\|\s*\d+\s*\|", line):
+            continue
+        cols = [c.strip() for c in line.split("|")[1:-1]]
+        if len(cols) < 7:
+            continue
+        status = cols[6] if len(cols) > 6 else ""
+        if status != "WONTFIX":
+            continue
+        rows.append({
+            "severity": cols[2] if len(cols) > 2 else "",
+            "lens": cols[3] if len(cols) > 3 else "",
+            "tag": cols[4] if len(cols) > 4 else "",
+            "finding": (cols[5] if len(cols) > 5 else "")[:100],
+            "resolution": cols[7] if len(cols) > 7 else "",
+        })
+    if not rows:
+        return None
+    lines = [f"## Prior Sprint WONTFIX Decisions (Sprint {sprint})"]
+    lines.append("Scan current findings for recurrences. Tag + severity match = flag for re-evaluation.")
+    for r in rows:
+        lines.append(
+            f"- [{r['severity']}] {r['tag']} ({r['lens']}): {r['finding']}... "
+            f"WONTFIX: {r['resolution']}"
+        )
+    return "\n".join(lines)
 
 
 def run_council_member(
@@ -1534,6 +1593,7 @@ def run_consolidator(
     api_keys: dict,
     tracker_content: str | None = None,
     escalation_note: str | None = None,
+    prior_wontfix_section: str | None = None,
 ) -> str:
     """Run the consolidator to produce the final unified review."""
     consolidator = config["council"]["consolidator"]
@@ -1544,6 +1604,7 @@ def run_consolidator(
         council_reviews, sprint, title, round_num, review_type, member_labels,
         tracker_content=tracker_content,
         escalation_note=escalation_note,
+        prior_wontfix_section=prior_wontfix_section,
     )
 
     primary_err = None
@@ -2082,6 +2143,16 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         "--max-rounds", type=int, default=None, dest="max_rounds",
         help="Override the max-rounds guardrail from council-config.json "
              "for this run only (e.g. --max-rounds 8 for a large sprint).",
+    )
+    parser.add_argument(
+        "--prior-sprint-wontfix",
+        metavar="SPRINT",
+        default=None,
+        help=(
+            "Sprint ID of a prior sprint whose WONTFIX decisions should be surfaced "
+            "to the consolidator for cross-sprint recurrence detection "
+            "(e.g. --prior-sprint-wontfix 25)."
+        ),
     )
     return parser.parse_args(argv)
 
@@ -2713,6 +2784,15 @@ def main():
             f"3. List all unresolved items in a 'Known Debt' section instead of blocking\n"
         )
 
+    prior_wontfix_section = None
+    if getattr(ns, "prior_sprint_wontfix", None):
+        findings_dir = repo_root / "Documentation" / "findings-archive"
+        prior_wontfix_section = _load_prior_wontfix_summary(
+            ns.prior_sprint_wontfix, findings_dir
+        )
+        if prior_wontfix_section:
+            print(f"  Loaded prior WONTFIX decisions from Sprint {ns.prior_sprint_wontfix}", file=sys.stderr)
+
     print(f"  Running consolidator...")
     start = time.monotonic()
     consolidated = run_consolidator(
@@ -2720,6 +2800,7 @@ def main():
         sprint, title, round_num, review_type, api_keys,
         tracker_content=tracker_content,
         escalation_note=escalation_note,
+        prior_wontfix_section=prior_wontfix_section,
     )
     elapsed = time.monotonic() - start
     print(f"  Consolidator complete ({elapsed:.1f}s)")
@@ -2736,6 +2817,7 @@ def main():
         routed_lenses=routed_lenses,
     )
     print(f"    Findings tracker: {tracker_file.name}")
+    all_findings: list[dict] = []
     try:
         all_findings = _read_tracker(tracker_file)
         new_this_round = [f for f in all_findings if f.get("round") == round_num]
@@ -2748,6 +2830,15 @@ def main():
             lens = f.get("lens", "unknown")
             by_lens[lens] = by_lens.get(lens, 0) + 1
         prompt_token_estimates["new_findings_by_lens"] = by_lens
+    except Exception:  # noqa: BLE001
+        pass
+
+    try:
+        _emit_sprint_size_warning(
+            all_findings,
+            round_num,
+            config["council"].get("sprint_size_high_warning_threshold", 6),
+        )
     except Exception:  # noqa: BLE001
         pass
 

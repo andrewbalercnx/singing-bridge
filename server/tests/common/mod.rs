@@ -1,6 +1,7 @@
 // File: server/tests/common/mod.rs
-// Purpose: Shared test harness — spawn_app, dev-mail reader, WS client.
-// Role: Keep integration-test bodies short and behaviour-focused.
+// Purpose: Shared test harness — spawn_app, dev-mail reader, WS client, TestOpts config overrides.
+// Role: Keep integration-test bodies short and behaviour-focused. TestOpts allows per-test config
+//       overrides (e.g. accomp_upload_max_bytes) without spawning a full production config.
 // Last updated: Sprint 27 (2026-05-20) -- accomp_upload_max_bytes field in TestOpts for cap override
 
 #![allow(dead_code)]

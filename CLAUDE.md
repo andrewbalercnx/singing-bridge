@@ -140,10 +140,14 @@ coverage**, **Regression guards** (one per prior-round finding),
    reason before proceeding. Do NOT move to step 1 until this is done.
 1. Update `SPRINTS.md`.
 2. Update `knowledge/` for anything that shifted.
-3. `./scripts/check-headers.py --sprint <N>` and fix warnings.
-4. Re-read touched files; update Purpose/Role/Exports/Depends
-   /Invariants if they drifted; replace the `-- edited` placeholder
-   on `Last updated`.
+3. Re-read every file touched this sprint; update Purpose/Role/Exports/
+   Depends/Invariants if they drifted; set `Last updated` to the current
+   sprint. **Note:** the PostToolUse hook only bumps `Last updated` on
+   Write/Edit — files that were only *read* or added via git merge will
+   still be stale. Manually update those.
+4. `./scripts/check-headers.py --sprint <N> --strict` — must exit 0
+   before proceeding. If it reports stale files, go back to step 3 for
+   those files and re-run until clean.
 5. If `FINDINGS_Sprint<N>.md` exists, review for council-process
    inefficiencies and update `scripts/council-config.json` if needed.
    If `digest` is enabled, run `python3 scripts/findings-digest.py`.

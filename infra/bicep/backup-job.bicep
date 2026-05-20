@@ -97,6 +97,7 @@ resource backupJob 'Microsoft.App/jobs@2024-03-01' = {
             runAsNonRoot: true
             runAsUser: 65532
             runAsGroup: 65532
+            allowPrivilegeEscalation: false
           }
         }
       ]

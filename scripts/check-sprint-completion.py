@@ -14,7 +14,7 @@ Role:
 
 Exports: None (CLI only)
 Depends: pathlib, re, sys, argparse
-Last updated: Sprint 12a (2026-04-21) -- initial implementation
+Last updated: Sprint 27 (2026-05-20) -- UNVERIFIED labels + banner for mandatory codegraph verification
 """
 
 import argparse
@@ -100,18 +100,21 @@ def main() -> int:
     print(f"Deliverables from {plan_path.relative_to(_REPO_ROOT)}")
     print(f"{'=' * 60}")
     print()
+    print("  !! MANUAL VERIFICATION REQUIRED — reading this list is NOT enough !!")
+    print("  For EACH item: run codegraph_file_header, codegraph_search_headers,")
+    print("  or a file Read to confirm the symbol / file / behaviour exists.")
+    print("  Declaring items done without a query is a process violation.")
+    print()
     for i, item in enumerate(deliverables, 1):
-        print(f"  [ ] {i:>2}. {item}")
+        print(f"  UNVERIFIED {i:>2}. {item}")
     print()
     print(f"{'=' * 60}")
-    print(f"Total: {len(deliverables)} deliverable(s)")
+    print(f"Total: {len(deliverables)} deliverable(s) — all marked UNVERIFIED until you check.")
     print()
-    print("INSTRUCTIONS (step 0 of Complete):")
-    print("  For each item above, verify it is implemented in the codebase.")
-    print("  Use codegraph queries or file reads to confirm.")
-    print("  Any unimplemented item must be explicitly descoped with a written")
-    print("  reason before proceeding to step 1.")
-    print("  Do NOT move to step 1 until every item is confirmed or descoped.")
+    print("After verifying each item above:")
+    print("  - Confirmed implemented  → note the query / file you ran")
+    print("  - Not implemented        → descope with a written reason")
+    print("  Do NOT move to step 1 until every item is VERIFIED or DESCOPED.")
     print()
 
     return 0

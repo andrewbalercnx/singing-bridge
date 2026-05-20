@@ -1,6 +1,7 @@
 // File: server/tests/http_library.rs
 // Purpose: Integration tests for the accompaniment library HTTP API.
 // Role: Verify asset CRUD, ownership isolation, token lifecycle, magic-byte rejection,
+//       upload cap enforcement (Content-Length and chunked transfer 413),
 //       and media endpoint semantics (404 on unknown/expired tokens, no oracle).
 // Last updated: Sprint 27 (2026-05-20) -- upload cap boundary tests (cap-1/cap/cap+1); chunked 413 test
 

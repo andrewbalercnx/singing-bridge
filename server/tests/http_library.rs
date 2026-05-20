@@ -2,7 +2,7 @@
 // Purpose: Integration tests for the accompaniment library HTTP API.
 // Role: Verify asset CRUD, ownership isolation, token lifecycle, magic-byte rejection,
 //       and media endpoint semantics (404 on unknown/expired tokens, no oracle).
-// Last updated: Sprint 14 (2026-04-23) -- media_token_library_cache_control regression guard
+// Last updated: Sprint 27 (2026-05-20) -- upload cap boundary tests (cap-1/cap/cap+1); chunked 413 test
 
 mod common;
 

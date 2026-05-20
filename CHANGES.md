@@ -11,6 +11,29 @@
 > **Commit:** `<sha>`
 > ```
 
+## Sprint 27: Security + Critical Debt Triage — 2026-05-20
+
+**Files changed:**
+- `server/src/config.rs` — SB_UPLOAD_MAX_BYTES configurable; ACCOMP_UPLOAD_CEILING_BYTES constant; migrate URL TLS/DSN/localhost validation; ENV_VAR_LOCK for env-var test isolation; 5 new unit tests
+- `server/src/http/mod.rs` — DefaultBodyLimit::max(upload_max) replaces DefaultBodyLimit::disable() on library asset upload route
+- `server/tests/common/mod.rs` — accomp_upload_max_bytes field in TestOpts for cap override in tests
+- `server/tests/http_library.rs` — upload boundary tests cover cap-1/cap/cap+1; chunked transfer 413 test with DB assertion
+- `sidecar/app.py` — SIDECAR_MAX_UPLOAD_BYTES env-configurable with 1..500MB validation; _upload_mb() helper
+- `sidecar/tests/test_app.py` — fresh_sidecar_module autouse fixture; unconditional 413 assertion
+- `.github/workflows/ci.yml` — environment: production gate on deploy job
+- `knowledge/decisions/0002-shared-postgres-platform.md` — schema grant, password generation, sslmode=verify-full
+- `knowledge/runbook/deploy.md` — Production Environment Gate and Container Security Posture sections; SQLite rationale updated for PostgreSQL
+- `infra/bicep/backup-job.bicep` — allowSharedKeyAccess: false
+- `infra/bicep/container-app.bicep` — allowPrivilegeEscalation: false on server; runAsNonRoot + runAsUser: 65532 + allowPrivilegeEscalation: false on sidecar
+- `Documentation/findings-archive/FINDINGS_Sprint4.md` — 73 ghost findings → WONTFIX
+- `Documentation/findings-archive/FINDINGS_Sprint8.md` — 54 ghost findings → WONTFIX
+- `Documentation/findings-archive/FINDINGS_Sprint9.md` — 42 ghost findings → WONTFIX
+- `Documentation/findings-archive/FINDINGS_Sprint13.md` — #68 ADDRESSED, #70 WONTFIX
+- `Documentation/findings-archive/FINDINGS_Sprint16.md` — #55 ADDRESSED, #58 ADDRESSED
+- `Documentation/findings-archive/FINDINGS_Sprint18.md` — #52 ADDRESSED, #53 ADDRESSED, #54 WONTFIX
+
+**Commit:** `ff33787`
+
 ## Sprint 28: CI Test Infrastructure — Eliminate WAN Latency — 2026-05-20
 
 **Files changed:**

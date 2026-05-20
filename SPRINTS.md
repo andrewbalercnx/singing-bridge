@@ -914,7 +914,7 @@ _Backwards compatibility_
 - Deploy to production requires manual approval via GitHub environment gate
 - ADR-0002 updated; new hire can provision a local PostgreSQL DB from the ADR alone without errors
 
-**Status:** IN PROGRESS
+**Status:** COMPLETE
 
 ---
 

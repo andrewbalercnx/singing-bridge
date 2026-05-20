@@ -1,7 +1,7 @@
 // File: server/tests/common/mod.rs
 // Purpose: Shared test harness — spawn_app, dev-mail reader, WS client.
 // Role: Keep integration-test bodies short and behaviour-focused.
-// Last updated: Sprint 28 (2026-05-20) -- seed_accompaniment_asset uses single CTE (2 round-trips → 1)
+// Last updated: Sprint 27 (2026-05-20) -- accomp_upload_max_bytes field in TestOpts for cap override
 
 #![allow(dead_code)]
 

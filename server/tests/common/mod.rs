@@ -1,7 +1,7 @@
 // File: server/tests/common/mod.rs
 // Purpose: Shared test harness — spawn_app, dev-mail reader, WS client.
 // Role: Keep integration-test bodies short and behaviour-focused.
-// Last updated: Sprint 27 (2026-05-08) -- shared template DB via advisory lock
+// Last updated: Sprint 28 (2026-05-20) -- seed_accompaniment_asset uses single CTE (2 round-trips → 1)
 
 #![allow(dead_code)]
 
@@ -676,29 +676,29 @@ pub async fn seed_accompaniment_asset(app: &TestApp, teacher_id: i64) -> Accompa
         .unwrap()
         .as_secs() as i64;
 
-    let (asset_id,): (i64,) = sqlx::query_as(
-        "INSERT INTO accompaniments (teacher_id, title, page_blob_keys_json, bar_coords_json, bar_timings_json, created_at)
-         VALUES ($1, 'Test Asset', $2, $3, $4, $5) RETURNING id",
+    // Single CTE inserts accompaniment + variant in one round-trip.
+    let (asset_id, variant_id): (i64, i64) = sqlx::query_as(
+        "WITH acc AS (
+             INSERT INTO accompaniments
+                 (teacher_id, title, page_blob_keys_json, bar_coords_json, bar_timings_json, created_at)
+             VALUES ($1, 'Test Asset', $2, $3, $4, $5)
+             RETURNING id
+         )
+         INSERT INTO accompaniment_variants
+             (accompaniment_id, label, wav_blob_key, tempo_pct, transpose_semitones, respect_repeats, created_at)
+         SELECT id, 'Normal', $6, 100, 0, 0, $7 FROM acc
+         RETURNING accompaniment_id, id",
     )
     .bind(teacher_id)
     .bind(&page_blob_keys_json)
     .bind(&bar_coords_json)
     .bind(&bar_timings_json)
     .bind(now)
-    .fetch_one(&app.state.db)
-    .await
-    .expect("insert accompaniment");
-
-    let (variant_id,): (i64,) = sqlx::query_as(
-        "INSERT INTO accompaniment_variants (accompaniment_id, label, wav_blob_key, tempo_pct, transpose_semitones, respect_repeats, created_at)
-         VALUES ($1, 'Normal', $2, 100, 0, 0, $3) RETURNING id",
-    )
-    .bind(asset_id)
     .bind(&wav_blob_key)
     .bind(now)
     .fetch_one(&app.state.db)
     .await
-    .expect("insert variant");
+    .expect("insert accompaniment + variant");
 
     AccompanimentFixture { asset_id, variant_id, wav_blob_key, page_blob_key }
 }

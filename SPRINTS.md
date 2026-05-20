@@ -891,7 +891,7 @@ _Backwards compatibility_
 - No `recv_json timeout` failures over 3 consecutive pushes
 - No `binary(ws_accompaniment)` override remaining in nextest.toml
 
-**Status:** IN PROGRESS
+**Status:** COMPLETE
 
 ---
 

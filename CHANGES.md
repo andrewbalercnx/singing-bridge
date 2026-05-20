@@ -11,6 +11,17 @@
 > **Commit:** `<sha>`
 > ```
 
+## Sprint 28: CI Test Infrastructure — Eliminate WAN Latency — 2026-05-20
+
+**Files changed:**
+- `.github/workflows/ci.yml` — add `postgres:15` service container; set `DATABASE_TEST_URL`; `ws_accompaniment` runs fully parallel with `priority = 100` (no serial group)
+- `.config/nextest.toml` — remove `binary(ws_accompaniment)` serial override; add priority ordering (ws_accompaniment=100, http_signup=90, cleanup=80, db_error_500=70); add `slow-timeout` of 60s×3
+- `server/tests/ws_accompaniment.rs` — revert `test_15` drain timeout from 10 s back to 3 s
+- `server/tests/common/mod.rs` — `seed_accompaniment_asset` collapsed from 2 sequential INSERTs to 1 CTE round-trip
+- `Documentation/conventions.md` — new: documents local / CI / production database environments, credential model, TestDb harness, template DB advisory-lock pattern
+
+**Commit:** `TBD`
+
 ## Sprint 26: Accompaniment Drawer Lobby Mode — 2026-05-07
 
 **Files changed:**

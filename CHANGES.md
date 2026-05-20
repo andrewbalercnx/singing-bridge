@@ -32,7 +32,7 @@
 - `Documentation/findings-archive/FINDINGS_Sprint16.md` — #55 ADDRESSED, #58 ADDRESSED
 - `Documentation/findings-archive/FINDINGS_Sprint18.md` — #52 ADDRESSED, #53 ADDRESSED, #54 WONTFIX
 
-**Commit:** `ff33787`
+**Commit:** `489ba4c`
 
 ## Sprint 28: CI Test Infrastructure — Eliminate WAN Latency — 2026-05-20
 

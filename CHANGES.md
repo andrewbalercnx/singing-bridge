@@ -32,7 +32,7 @@
 - `knowledge/architecture/signalling.md` — authenticated student identity resolution section
 - `knowledge/decisions/0001-mvp-architecture.md` — ADR amendment for authenticated student tier
 
-**Commit:** `TBD`
+**Commit:** `f2b99d6`
 
 ## Sprint 27: Security + Critical Debt Triage — 2026-05-20
 

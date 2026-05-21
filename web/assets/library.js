@@ -11,7 +11,7 @@
 //             MIDI port.name set via .textContent only (no innerHTML);
 //             serializeMidi is a pure function — no side effects, no DOM access;
 //             openSynthModal submit handler registered once at init — no listener accumulation.
-// Last updated: Sprint 29 (2026-05-10) -- score render status + startup recovery
+// Last updated: Sprint 27 (2026-05-21) -- 503 banner distinguishes OMR_BUSY (wait) from unavailability
 
 (function (root, factory) {
   'use strict';
@@ -59,8 +59,23 @@
   // Banner
   // ---------------------------------------------------------------------------
 
-  function show503Banner(bannerEl) {
-    if (bannerEl) bannerEl.hidden = false;
+  // body (optional) is the parsed JSON from the failing 503 response. The
+  // sidecar uses code OMR_BUSY for "another job is in progress, please wait";
+  // anything else (AUDIVERIS_MISSING, OMR_FAILED) is treated as unavailability
+  // and the message must not encourage retry.
+  function show503Banner(bannerEl, body) {
+    if (!bannerEl) return;
+    var code = body && body.code;
+    var busyEl = bannerEl.querySelector && bannerEl.querySelector('.sb-banner-msg--busy');
+    var unavailableEl = bannerEl.querySelector && bannerEl.querySelector('.sb-banner-msg--unavailable');
+    if (code === 'OMR_BUSY') {
+      if (busyEl) busyEl.hidden = false;
+      if (unavailableEl) unavailableEl.hidden = true;
+    } else {
+      if (busyEl) busyEl.hidden = true;
+      if (unavailableEl) unavailableEl.hidden = false;
+    }
+    bannerEl.hidden = false;
   }
 
   function hide503Banner(bannerEl) {
@@ -433,7 +448,7 @@
         if (!res.ok || res.status !== 202) {
           omrBtn.disabled = false;
           omrBtn.textContent = 'Run OMR';
-          if (res.status === 503) show503Banner(bannerEl);
+          if (res.status === 503) show503Banner(bannerEl, res.data);
           statusEl.textContent = (res.data && res.data.message) || 'OMR failed';
           return;
         }
@@ -462,7 +477,7 @@
         omrBtn.disabled = false;
         omrBtn.textContent = 'Run OMR';
         if (!res.ok) {
-          if (res.status === 503) show503Banner(bannerEl);
+          if (res.status === 503) show503Banner(bannerEl, res.data);
           statusEl.textContent = (res.data && res.data.message) || 'OMR failed';
           return;
         }
@@ -492,7 +507,7 @@
       .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, status: r.status, data: d }; }); })
       .then(function (res) {
         if (!res.ok) {
-          if (res.status === 503) show503Banner(bannerEl);
+          if (res.status === 503) show503Banner(bannerEl, res.data);
           statusEl.textContent = (res.data && res.data.message) || 'MIDI extraction failed';
           if (onFailure) onFailure();
           return;
@@ -511,7 +526,7 @@
       .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, status: r.status, data: d }; }); })
       .then(function (res) {
         if (!res.ok) {
-          if (res.status === 503) show503Banner(bannerEl);
+          if (res.status === 503) show503Banner(bannerEl, res.data);
           statusEl.textContent = (res.data && res.data.message) || 'Rasterise failed';
           return;
         }
@@ -555,7 +570,7 @@
       .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, status: r.status, data: d }; }); })
       .then(function (res) {
         if (!res.ok) {
-          if (res.status === 503) show503Banner(bannerEl);
+          if (res.status === 503) show503Banner(bannerEl, res.data);
           if (statusEl) statusEl.textContent = (res.data && res.data.message) || 'Synthesise failed';
           return;
         }

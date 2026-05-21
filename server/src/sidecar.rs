@@ -9,7 +9,7 @@
 //             All other sidecar error codes → SidecarBadInput (surfaces as 422).
 //             ZIP response from /rasterise is unzipped here; caller receives Vec<(filename, bytes)>.
 //             /omr response includes parts + bar_coords so Audiveris runs exactly once per PDF.
-// Last updated: Sprint 26 (2026-05-18) -- add midi_to_musicxml method and MidiToMusicxmlResult
+// Last updated: Sprint 32a (2026-05-21) -- 600s per-request timeout for /omr; send_err distinguishes timeout from connection failure
 
 use std::time::Duration;
 
@@ -132,7 +132,11 @@ impl SidecarClient {
     }
 
     fn send_err(e: reqwest::Error, endpoint: &str) -> AppError {
-        tracing::error!(endpoint, error = %e, "sidecar connection failed");
+        if e.is_timeout() {
+            tracing::warn!(endpoint, "sidecar request timed out");
+        } else {
+            tracing::error!(endpoint, error = %e, "sidecar connection failed");
+        }
         AppError::ServiceUnavailable
     }
 
@@ -165,9 +169,12 @@ impl SidecarClient {
         let form = reqwest::multipart::Form::new()
             .part("pdf", reqwest::multipart::Part::bytes(pdf.to_vec()).file_name("input.pdf"));
 
+        // OMR can take several minutes on complex scores; override the global 180s timeout.
+        // Must be longer than AUDIVERIS_TIMEOUT_SECS (480s default) + network margin.
         let resp = self
             .client
             .post(self.url("/omr"))
+            .timeout(Duration::from_secs(600))
             .header("Authorization", self.auth())
             .multipart(form)
             .send()

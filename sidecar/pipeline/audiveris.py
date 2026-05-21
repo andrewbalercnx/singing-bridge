@@ -22,7 +22,7 @@ Invariants & gotchas:
   - Long-running (tens of seconds per page). Caller should not block
     the request thread on this for production.
 
-Last updated: Sprint 12a (2026-04-21) -- promoted from spike to production sidecar
+Last updated: Sprint 32a (2026-05-21) -- 480s Audiveris subprocess timeout; AUDIVERIS_TIMEOUT_SECS env override
 """
 from __future__ import annotations
 
@@ -126,12 +126,22 @@ def _downsample_pdf(pdf_path: Path, out_dir: Path) -> Path:
     return out_path
 
 
+_AUDIVERIS_TIMEOUT = int(os.environ.get("AUDIVERIS_TIMEOUT_SECS", "480"))
+
+
 def _run_audiveris(cmd: str, pdf_path: Path, out_dir: Path) -> None:
-    result = subprocess.run(
-        [cmd, "-batch", "-export", "-output", str(out_dir), str(pdf_path)],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        result = subprocess.run(
+            [cmd, "-batch", "-export", "-output", str(out_dir), str(pdf_path)],
+            capture_output=True,
+            text=True,
+            timeout=_AUDIVERIS_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(
+            f"Audiveris timed out after {_AUDIVERIS_TIMEOUT}s — "
+            "score may be too long or complex"
+        )
     if result.returncode != 0:
         combined = result.stdout + result.stderr
         raise subprocess.CalledProcessError(

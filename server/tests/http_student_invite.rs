@@ -825,3 +825,111 @@ async fn test_lobby_entry_view_json_omits_null_identity_fields() {
     assert!(entry.get("prior_session_count").is_none(), "guest entry must not have prior_session_count");
     app.shutdown().await;
 }
+
+// ---------------------------------------------------------------------------
+// active_teacher_student — no-row case
+// ---------------------------------------------------------------------------
+
+/// active_teacher_student returns false when no teacher_students row exists.
+#[tokio::test]
+async fn test_active_teacher_student_no_row() {
+    use singing_bridge_server::auth::student::{active_teacher_student, StudentAccountId};
+    let app = common::spawn_app().await;
+    let teacher_id = app.insert_teacher_no_password("ats@test.com", "room-ats").await;
+    let student_id = common::create_student_account(&app, "ats_s@test.com", "ATS Student").await;
+    // No teacher_students row inserted.
+    let result = active_teacher_student(
+        &app.state.db,
+        teacher_id,
+        StudentAccountId(student_id),
+    )
+    .await
+    .unwrap();
+    assert!(!result, "active_teacher_student must return false when no row exists");
+    app.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// post_teacher_invite — non-existent slug
+// ---------------------------------------------------------------------------
+
+/// Posting an invite to a non-existent slug returns 401 (unauthenticated) or
+/// 403/404. The teacher cookie must be valid for a different slug.
+#[tokio::test]
+async fn test_teacher_invite_nonexistent_slug() {
+    let app = common::spawn_app().await;
+    let cookie = app.register_teacher("tne@test.com", "room-tne", "p4ssword1").await;
+
+    // Attempt to invite to a slug that doesn't exist.
+    let resp = app
+        .client
+        .post(app.url("/teach/no-such-slug-xyz/students/invite"))
+        .header("cookie", format!("sb_session={cookie}"))
+        .form(&[("email", "s@test.com")])
+        .send()
+        .await
+        .unwrap();
+
+    // Should be 403 (teacher exists but slug ownership check fails) or 401.
+    assert!(
+        resp.status() == StatusCode::FORBIDDEN || resp.status() == StatusCode::UNAUTHORIZED,
+        "non-existent slug must be 403 or 401, got {}",
+        resp.status()
+    );
+    app.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// teacher_students upsert — re-activates revoked relationship
+// ---------------------------------------------------------------------------
+
+/// When a previously revoked student claims a new invitation, the
+/// teacher_students row must be updated to status = 'active' (not silently
+/// preserved as 'revoked' by ON CONFLICT DO NOTHING).
+#[tokio::test]
+async fn test_claim_reactivates_revoked_student() {
+    let app = common::spawn_app().await;
+    let teacher_id = app.insert_teacher_no_password("react@test.com", "room-react").await;
+    let student_id = common::create_student_account(&app, "react_s@test.com", "React").await;
+
+    // Insert a 'revoked' row first.
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    sqlx::query(
+        "INSERT INTO teacher_students (teacher_id, student_id, invited_at, status)
+         VALUES ($1, $2, $3, 'revoked')",
+    )
+    .bind(teacher_id)
+    .bind(student_id)
+    .bind(now)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+
+    // Issue a new invite and claim it.
+    let raw = common::issue_student_invite(&app, teacher_id, "react_s@test.com").await;
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    let resp = client
+        .post(app.url("/student/invite"))
+        .form(&[("token", raw.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER, "claim should succeed");
+
+    // Verify status is now 'active'.
+    let (status,): (String,) = sqlx::query_as(
+        "SELECT status FROM teacher_students WHERE teacher_id = $1 AND student_id = $2",
+    )
+    .bind(teacher_id)
+    .bind(student_id)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(status, "active", "revoked student must be re-activated on claim");
+    app.shutdown().await;
+}

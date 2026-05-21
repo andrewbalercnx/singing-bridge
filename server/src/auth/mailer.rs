@@ -77,19 +77,22 @@ impl DevMailer {
 #[async_trait]
 impl Mailer for DevMailer {
     async fn send_magic_link(&self, to: &str, url: &Url) -> Result<(), MailerError> {
+        tracing::info!(%to, %url, kind = "magic_link", "dev mail");
         self.write_entry(to, "magic_link", url).await
     }
 
     async fn send_recording_link(&self, to: &str, url: &Url) -> Result<(), MailerError> {
+        tracing::info!(%to, %url, kind = "recording_link", "dev mail");
         self.write_entry(to, "recording_link", url).await
     }
 
     async fn send_token_disabled_notification(&self, to: &str, url: &Url) -> Result<(), MailerError> {
+        tracing::info!(%to, %url, kind = "token_disabled", "dev mail");
         self.write_entry(to, "token_disabled", url).await
     }
 
     async fn send_student_invite(&self, to: &str, url: &Url) -> Result<(), MailerError> {
-        // Log the recipient email only — raw claim URL written to file but not to tracing.
+        // Log recipient only — raw claim URL must not appear in tracing (plan invariant).
         tracing::info!(%to, kind = "student_invite", "dev mail");
         self.write_entry(to, "student_invite", url).await
     }
@@ -97,7 +100,7 @@ impl Mailer for DevMailer {
 
 impl DevMailer {
     async fn write_entry(&self, to: &str, kind: &str, url: &Url) -> Result<(), MailerError> {
-        tracing::info!(%to, %url, kind, "dev mail");
+        tracing::debug!(%to, kind, "dev mail written");
         #[derive(Serialize)]
         struct Entry<'a> {
             to: &'a str,

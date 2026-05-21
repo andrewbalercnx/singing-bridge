@@ -209,7 +209,8 @@ async fn process_invite_claim(
     sqlx::query(
         "INSERT INTO teacher_students (teacher_id, student_id, invited_at, status)
          VALUES ($1, $2, $3, 'active')
-         ON CONFLICT (teacher_id, student_id) DO NOTHING",
+         ON CONFLICT (teacher_id, student_id)
+         DO UPDATE SET status = 'active', invited_at = EXCLUDED.invited_at",
     )
     .bind(teacher_id)
     .bind(student_account_id)

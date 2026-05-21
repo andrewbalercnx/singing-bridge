@@ -11,6 +11,29 @@
 > **Commit:** `<sha>`
 > ```
 
+## Sprint 32a: Student accounts + invitation backend — 2026-05-21
+
+**Files changed:**
+- `server/migrations/0015_student_accounts.sql` — student_accounts, student_sessions, teacher_students, student_invitations tables
+- `server/src/auth/student.rs` — StudentAccountId newtype, issue_student_session_cookie, resolve_student_from_cookie, student_display_name, student_email, active_teacher_student
+- `server/src/auth/student_invite.rs` — consume_invite, issue_invite, check_invite_rate, mark_invitation_accepted
+- `server/src/auth/magic_link.rs` — random_token_hex made pub(crate)
+- `server/src/auth/mod.rs` — student and student_invite modules added
+- `server/src/auth/mailer.rs` — send_student_invite method; DevMailer URL log invariant fixed (claim URL omitted from tracing)
+- `server/src/http/student_invite.rs` — GET claim page, POST claim flow; ON CONFLICT DO UPDATE for revoked student reactivation; error logging for internal failures
+- `server/src/http/teacher_invite.rs` — POST invite route; require_teacher_owns_slug with EXISTS query; rate limit; DevMailer send
+- `server/src/http/mod.rs` — student_invite and teacher_invite routes registered
+- `server/src/http/signup.rs` — html_escape_attr made pub(crate)
+- `server/src/ws/mod.rs` — LobbyEntryView student identity fields; ResolvedStudentIdentity; authenticated lobby join path
+- `server/tests/http_student_invite.rs` — 35+ integration tests covering all claim branches, rate limiting, session revocation, email/name boundaries
+- `server/tests/ws_student_auth.rs` — 9 WS integration tests for authenticated student lobby identity
+- `server/tests/common/mod.rs` — create_student_account, issue_student_invite, open_ws_as_student helpers
+- `.config/nextest.toml` — nextest priority entries for http_student_invite and ws_student_auth
+- `knowledge/architecture/signalling.md` — authenticated student identity resolution section
+- `knowledge/decisions/0001-mvp-architecture.md` — ADR amendment for authenticated student tier
+
+**Commit:** `TBD`
+
 ## Sprint 27: Security + Critical Debt Triage — 2026-05-20
 
 **Files changed:**

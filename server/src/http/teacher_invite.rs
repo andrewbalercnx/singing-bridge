@@ -37,25 +37,24 @@ async fn require_teacher_owns_slug(
     state: &AppState,
     headers: &HeaderMap,
     slug: &str,
-) -> Result<(TeacherId, String)> {
+) -> Result<TeacherId> {
     let teacher_id = resolve_teacher_from_cookie(&state.db, headers)
         .await
         .ok_or(AppError::Unauthorized)?;
 
-    let owned: Option<(i64,)> = sqlx::query_as(
-        "SELECT COUNT(*) FROM teachers WHERE id = $1 AND slug = $2",
+    let (exists,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM teachers WHERE id = $1 AND slug = $2)",
     )
     .bind(teacher_id)
     .bind(slug)
     .fetch_one(&state.db)
-    .await
-    .map(|row: (i64,)| if row.0 > 0 { Some(row) } else { None })?;
+    .await?;
 
-    if owned.is_none() {
+    if !exists {
         return Err(AppError::Forbidden);
     }
 
-    Ok((teacher_id, slug.to_string()))
+    Ok(teacher_id)
 }
 
 pub async fn get_invite_form(
@@ -98,7 +97,7 @@ pub async fn post_teacher_invite(
     headers: HeaderMap,
     Form(form): Form<InviteForm>,
 ) -> Result<Response> {
-    let (teacher_id, _) = require_teacher_owns_slug(&state, &headers, &slug).await?;
+    let teacher_id = require_teacher_owns_slug(&state, &headers, &slug).await?;
 
     if !validate_email(&form.email) {
         return Err(AppError::BadRequest("invalid email address".into()));

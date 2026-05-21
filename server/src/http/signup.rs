@@ -9,7 +9,7 @@
 //             raw magic-link tokens never appear in query strings or span fields;
 //             fragment-based URL keeps them client-side only.
 //             home_redirect always returns 302 / with no-store headers.
-// Last updated: Sprint 26 (2026-05-07) -- home.html from file; home_redirect helper; 404 injection
+// Last updated: Sprint 32a (2026-05-21) -- html_escape_attr made pub(crate) for student_invite
 
 use std::sync::Arc;
 

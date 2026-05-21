@@ -933,3 +933,105 @@ async fn test_claim_reactivates_revoked_student() {
     assert_eq!(status, "active", "revoked student must be re-activated on claim");
     app.shutdown().await;
 }
+
+// ---------------------------------------------------------------------------
+// display_name validation boundary (F47)
+// ---------------------------------------------------------------------------
+
+/// Whitespace-only display_name must be rejected the same as an empty name.
+#[tokio::test]
+async fn test_display_name_whitespace_only_rejected() {
+    let app = common::spawn_app().await;
+    let teacher_id = app.insert_teacher_no_password("ws_dn@test.com", "room-ws-dn").await;
+    let raw = common::issue_student_invite(&app, teacher_id, "ws_dn_s@test.com").await;
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    // Submitting a whitespace-only display_name for a new account must not
+    // create the account — the server rejects it (returns the expired/error page).
+    let resp = client
+        .post(app.url("/student/invite"))
+        .form(&[("token", raw.as_str()), ("display_name", "   ")])
+        .send()
+        .await
+        .unwrap();
+
+    // The claim should fail: whitespace-only name trims to empty.
+    // POST returns 200 (expired page HTML), not 303.
+    assert_ne!(resp.status(), StatusCode::SEE_OTHER, "whitespace name must be rejected");
+
+    let body = resp.text().await.unwrap();
+    assert!(
+        body.contains("Invitation expired") || body.contains("expired"),
+        "response body should be the expired/error page, got: {body}",
+    );
+    app.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// validate_email boundary (F48)
+// ---------------------------------------------------------------------------
+
+/// Exactly 254-char email (with '@') must be accepted by validate_email.
+#[tokio::test]
+async fn test_invite_email_254_chars_accepted() {
+    let app = common::spawn_app().await;
+    let teacher_cookie = app.register_teacher("em254@test.com", "room-em254", "p4ssword1").await;
+
+    // Build "aaa...a@b.com" where total length == 254.
+    let domain = "@b.com";
+    let local = "a".repeat(254 - domain.len());
+    let email_254 = format!("{local}{domain}");
+    assert_eq!(email_254.len(), 254);
+
+    let client = reqwest::Client::builder().build().unwrap();
+
+    let resp = client
+        .post(app.url("/teach/room-em254/students/invite"))
+        .header("cookie", format!("sb_session={teacher_cookie}"))
+        .form(&[("email", email_254.as_str())])
+        .send()
+        .await
+        .unwrap();
+
+    // DevMailer always succeeds, so 200 means the email passed validate_email.
+    assert!(
+        resp.status().is_success(),
+        "254-char email should pass validate_email, got {}",
+        resp.status()
+    );
+    app.shutdown().await;
+}
+
+/// A 255-char email must be rejected with 400 by the invite route.
+#[tokio::test]
+async fn test_invite_email_255_chars_rejected() {
+    let app = common::spawn_app().await;
+    let teacher_cookie = app.register_teacher("em255@test.com", "room-em255", "p4ssword1").await;
+
+    let domain = "@b.com";
+    let local = "a".repeat(255 - domain.len());
+    let email_255 = format!("{local}{domain}");
+    assert_eq!(email_255.len(), 255);
+
+    let client = reqwest::Client::builder().build().unwrap();
+
+    let resp = client
+        .post(app.url("/teach/room-em255/students/invite"))
+        .header("cookie", format!("sb_session={teacher_cookie}"))
+        .form(&[("email", email_255.as_str())])
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "255-char email must be rejected, got {}",
+        resp.status()
+    );
+    app.shutdown().await;
+}

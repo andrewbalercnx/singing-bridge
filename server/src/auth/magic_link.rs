@@ -7,7 +7,7 @@
 // Depends: sqlx, sha2, rand, hex
 // Invariants: raw tokens never persisted; storage holds sha256(raw). Consume
 //             atomically checks consumed_at IS NULL AND expires_at > now.
-// Last updated: Sprint 1 (2026-04-17) -- initial implementation
+// Last updated: Sprint 32a (2026-05-21) -- random_token_hex made pub(crate) for student_invite
 
 use rand::RngCore;
 use sha2::{Digest, Sha256};

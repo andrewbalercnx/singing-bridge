@@ -141,7 +141,15 @@ pub async fn post_invite_claim(
             }
             no_store(resp)
         }
-        Err(_) => no_store(Html(EXPIRED_HTML).into_response()),
+        Err(e) => {
+            // Log internal failures (DB errors, etc.) but not token-expired/consumed paths.
+            // AppError::NotFound / AppError::BadRequest → expected claim failures, no log.
+            match &e {
+                crate::error::AppError::NotFound | crate::error::AppError::BadRequest(_) => {}
+                _ => tracing::warn!(error = %e, "process_invite_claim internal error"),
+            }
+            no_store(Html(EXPIRED_HTML).into_response())
+        }
     }
 }
 

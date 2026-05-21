@@ -977,3 +977,114 @@ diff cap reduced 300→150 lines, test files rendered as structured test-case li
 Baseline for validation: source files were 66% of materials (S26); target ≤40%.
 
 **Status:** COMPLETE (via claude-council-dev)
+
+---
+
+## Sprint 32: Student accounts, invitations, and authenticated recording access
+
+**Goal:** A teacher can invite known students by email, establishing a persistent named relationship. Invited students authenticate via magic link (no password), gain a reusable account, and can return to their teacher's room from a personal student portal without knowing the slug. Authenticated students see their own recording library directly — no email gate, no token URL required. Unauthenticated guest access continues unchanged; authenticated students appear distinctly in the teacher's lobby.
+
+### Background — ADR-0001 amendment required
+
+ADR-0001 §Identity states: *"Student: stateless. No account, no student record, no persistent state between visits."* This sprint amends that constraint — **additively**. Guest access (enter email, wait in lobby) remains the default for any student arriving via a teacher's room URL. Student accounts are opt-in, created only via teacher invitation. The zero-friction guarantee for new and ad-hoc students is preserved; authenticated access is a richer tier on top.
+
+The plan must include a formal ADR amendment narrowing the stateless-student rule to the guest path and describing the new authenticated-student tier.
+
+### Deliverables
+
+**Database migrations**
+
+- `student_accounts (id BIGSERIAL, email CITEXT UNIQUE, display_name TEXT NOT NULL, created_at BIGINT)` — one row per student identity; display name is required at account creation (students should know their teacher calls them by a name)
+- `student_magic_links (token_hash BYTEA PK, student_id BIGINT, kind TEXT CHECK('invite'|'login'), expires_at BIGINT, consumed_at BIGINT)` — invitation and return-login tokens; HMAC-SHA256, stored as hash only, consumed on use; 72-hour TTL for invitations, 24-hour TTL for login links
+- `student_sessions (cookie_hash BYTEA PK, student_id BIGINT, issued_at BIGINT, expires_at BIGINT)` — session cookies; httpOnly, Secure, SameSite=Lax, 30-day TTL; same scheme as teacher sessions
+- `teacher_students (teacher_id BIGINT, student_id BIGINT, invited_at BIGINT, status TEXT CHECK('active'|'revoked'), PRIMARY KEY(teacher_id, student_id))` — the teacher→student relationship; a student may be associated with multiple teachers
+- `student_invitations (id BIGSERIAL, teacher_id BIGINT, invited_email CITEXT, token_hash BYTEA UNIQUE, sent_at BIGINT, expires_at BIGINT, accepted_at BIGINT, student_id BIGINT NULL)` — `student_id` filled on claim; used for pending-invitation display on the teacher dashboard
+- Migration adds `student_id BIGINT NULL REFERENCES student_accounts(id)` to the existing `recordings` table — populated when a recording is made during an authenticated session; null for guest-path recordings
+
+**Teacher dashboard: invitation management**
+
+- New "Students" panel on `/teach/<slug>/dashboard`: lists all active teacher-student relationships (display name, session count, date of last session) and pending invitations ("Awaiting…" until `accepted_at` is set)
+- "Invite a student" action: teacher enters email; server creates invitation record and sends magic-link email (72-hour TTL); UI shows pending indicator until claimed
+- Revoke action: sets `status='revoked'`; revoked students fall back silently to the guest path on next visit — no error surfaced to the student, no disruption to a session in progress
+- "Invite this guest" shortcut: guest lobby entries gain a dropdown action pre-filled with the guest's email so the teacher can promote a guest to a named relationship mid-session or after; invitation is sent but the current session is not disrupted
+
+**Invitation claim flow**
+
+- `GET /student/invite/<token>` — validates token, resolves or creates `student_accounts` row, establishes `teacher_students` relationship, issues session cookie, redirects to the teacher's room (student lands in lobby as authenticated, no slug required)
+- Claim page collects a required display name ("What should your teacher call you?") before creating the account
+- If student already has a valid session: skip account creation; just establish the relationship and redirect
+- Expired or already-consumed token: "this invitation has expired — ask your teacher to resend" page; response is identical for expired and unknown tokens (no enumeration)
+
+**Student sign-in (returning students)**
+
+- `GET /student` — unauthenticated: shows a sign-in form (email field only); authenticated: redirects to `/student/dashboard`
+- `POST /student/login` — if a `student_accounts` row exists for the email: sends a 24-hour magic-link; if not: generic "We couldn't find an account for that email — ask your teacher to send you an invitation" (no account enumeration); rate-limited 5 per email / 10 per IP per hour
+- `GET /student/auth?token=<…>` — consumes login token, issues session cookie, redirects to `/student/dashboard`
+
+**Student dashboard (`GET /student/dashboard`)**
+
+- Lists all active teacher relationships: each shown as a "Join [Teacher name]'s room" button linking to `/teach/<slug>` (cookie carries authentication, no URL parameter needed)
+- Lists all recordings the student can access: recordings where `recordings.student_id = current_student_id`, plus any where `student_email_hash = sha256(lower(student.email) || pepper)` (covers recordings made before the student had an account); sorted newest-first; grouped by teacher when multiple relationships exist
+- Per-recording: date, teacher name, duration, "Play recording" button (uses the direct authenticated route described below)
+- Revoked-teacher recordings remain visible on the student dashboard — the recording is theirs; only the live-room access is revoked
+
+**Recording access: authenticated route**
+
+- New route `GET /student/recordings/:recording_id` — validates student session cookie; checks that `recordings.student_id = current_student_id` OR `recordings.student_email_hash = sha256(lower(student.email) || pepper)`; streams the recording from blob storage; no token URL, no email gate
+- Existing `/recording/<token>` email-gate route retained unchanged for guest-path recordings; the teacher can still send a token link to any student (guest or authenticated) from the recordings library page
+- When a session ends with an authenticated student, `recordings.student_id` is set at the same time session metrics are written to `session_log`; no separate step required
+
+**WebSocket: authenticated lobby entries**
+
+- On WS upgrade for `/ws`, server checks for a valid `student_sessions` cookie alongside the existing anonymous path
+- `LobbyEntry` gains three optional fields: `student_id: Option<StudentId>`, `display_name: Option<String>`, `prior_session_count: Option<u32>` (from `session_log` for this teacher-student pair)
+- Fields populated only when the student has a valid session cookie and an active `teacher_students` row for this room; otherwise null — guest path is entirely unchanged
+- No change to `LobbyJoin` message format; authentication is read from the cookie on upgrade, consistent with the teacher auth pattern
+
+**Teacher lobby UI: authenticated vs guest differentiation**
+
+- Authenticated students: lobby entry shows a "Known" chip with display name and a prior-session badge ("4 sessions"); visually distinct from the guest row
+- Guest students: appearance unchanged — email label, browser badge, device class
+- Admission, rejection, and blocking work identically for both types
+- Authenticated students: lobby entry does not show the "Invite this guest" action (relationship already exists)
+
+**Teacher session view**
+
+- While a session is active with an authenticated student, the display name replaces the plain email label at the top of the student tile
+- When the session ends and a recording was made, the recording is now linked to `student_id` — it appears on the student's dashboard immediately; the teacher's post-session modal can still send an email notification, but the student can access the recording without it
+
+**Security notes**
+
+- Cross-teacher isolation: authenticated lobby status is granted only where `teacher_students.status = 'active'` for this teacher; a student arriving at any other teacher's room falls back to the guest path silently
+- Recording access: `student_id` check means a student can only access recordings explicitly linked to their account; the SHA-256 email-hash fallback covers pre-account recordings for the same email address only
+- No account enumeration: login, expired-invite, and unknown-token responses are generic in all cases
+
+### Exit criteria
+
+- Teacher invites a student from the dashboard; email arrives; student clicks the claim link, enters a display name, lands in the teacher's lobby as an authenticated student; teacher sees the "Known" chip with display name and session count
+- Session completes with a recording; teacher ends the session; recording appears immediately on the student's dashboard; student clicks "Play recording" and the recording streams without any email gate or token URL
+- Same student returns the next day: visits `/student`, enters email, receives login link, clicks it, sees dashboard with "Join [Teacher]'s room" button and the past recording; joins the room as authenticated
+- A second teacher invites the same student email; student accepts; their dashboard shows both teachers; past recordings from each are grouped separately
+- Teacher revokes a student; the student's dashboard no longer shows that teacher's "Join" button; the student arriving at that teacher's slug falls back to the guest path with no error; their past recordings from that teacher remain on the dashboard
+- Guest student follows the raw slug URL as before: enters email, joins as guest, full session proceeds identically to pre-sprint behaviour — zero regression; if the teacher records the session and sends the link, the existing email-gate flow works unchanged
+- Teacher uses "Invite this guest" from a guest lobby entry; invitation email sent; if the guest claims it, they gain an account and the recording from that session becomes accessible on their dashboard via `student_email_hash` match
+- Expired invite link shows the generic "expired" page; response is identical for an unknown token
+- Login with unrecognised email shows the generic "ask your teacher" message
+- Fifth login attempt from same IP within one hour returns 429
+- All existing Rust integration tests pass; new tests cover: invitation creation and email dispatch, claim (new-account path, existing-account path, already-authenticated path), student login flow, session cookie validation, authenticated LobbyEntry fields, `student_id` written to recording on authenticated-session end, `GET /student/recordings/:id` access (own recording, other student's recording → 404, email-hash fallback), cross-teacher isolation, revoke fallback to guest
+
+### Out of scope
+
+- Student-facing session history (session count visible to teacher; full history page for students is a future sprint)
+- Bulk / CSV invite
+- Student self-registration without a teacher invitation (deliberate — accounts exist only via teacher invitation)
+- Password auth for students (magic-link only; lower friction, fewer secrets to store)
+- Push notifications to students when a teacher goes live
+
+### Planning notes
+
+**Sprint size:** This is larger than a typical sprint. The council plan review should evaluate splitting at the WS/backend boundary: schema + auth routes + WS integration + recording access form a coherent first slice (everything except the student-portal HTML and teacher-dashboard Students panel HTML); the two UI pages are self-contained additions that could follow in a companion sprint. Both slices ship value independently.
+
+**ADR-0001 amendment:** Must be a named deliverable in the plan — not a footnote. The amended text should make explicit that the guest path remains first-class and authenticated access is an additive tier.
+
+**Status:** PENDING

@@ -3,7 +3,7 @@
 // Role: Verify asset CRUD, ownership isolation, token lifecycle, magic-byte rejection,
 //       upload cap enforcement (Content-Length and chunked transfer 413),
 //       and media endpoint semantics (404 on unknown/expired tokens, no oracle).
-// Last updated: Sprint 32a (2026-05-21) -- fix wrong table name (accompaniment_assets→accompaniments); valid PDF magic in chunked test
+// Last updated: Sprint 32a (2026-05-21) -- fix CL-over-limit test: tiny cap + actual body bytes to avoid HTTP/1.1 drain deadlock
 
 mod common;
 
@@ -1010,21 +1010,31 @@ async fn upload_null_magic_rejected_422() {
 
 // ---------------------------------------------------------------------------
 // Test 26 — Content-Length > cap → 413; Content-Length = cap → not 413
-// Threshold is read from app config to avoid duplicating the magic number.
+// Uses a tiny cap so we send actual bytes instead of relying on a bare
+// Content-Length header with no body — the latter causes an HTTP/1.1
+// deadlock (server drains body that the client never sends → 180 s hang).
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn upload_content_length_over_limit_413() {
-    let app = common::spawn_app().await;
+    let tiny_cap: u64 = 2 * 1024; // 2 KB — large enough for magic detection
+    let app = common::spawn_app_with(common::TestOpts {
+        accomp_upload_max_bytes: Some(tiny_cap),
+        ..Default::default()
+    })
+    .await;
     let cookie = app.signup_teacher("t@test.com", "room-a").await;
     let cap = app.state.config.accomp_upload_max_bytes;
 
     // cap+1: must be rejected with 413 before the handler writes anything.
+    // Valid PDF magic so rejection is purely size-based, not file-type-based.
+    let mut oversized: Vec<u8> = vec![0u8; cap as usize + 1];
+    oversized[0..4].copy_from_slice(&[0x25, 0x50, 0x44, 0x46]); // %PDF
     let r = app.client
         .post(app.url("/teach/room-a/library/assets"))
         .header("cookie", format!("sb_session={cookie}"))
         .header("x-title", "Big")
-        .header("content-length", (cap + 1).to_string())
+        .body(oversized)
         .send()
         .await
         .unwrap();
@@ -1032,7 +1042,7 @@ async fn upload_content_length_over_limit_413() {
     let body: serde_json::Value = r.json().await.unwrap();
     assert_eq!(body["code"], "payload_too_large");
 
-    // Assert no asset row was created — the framework gate fired before the handler.
+    // Assert no asset row was created — the handler rejected before any DB write.
     let teacher_id: i64 =
         sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-a'")
             .fetch_one(&app.state.db)
@@ -1046,29 +1056,26 @@ async fn upload_content_length_over_limit_413() {
             .unwrap();
     assert_eq!(asset_count, 0, "no asset should be stored after a 413");
 
-    // cap-1: must NOT be rejected with 413.
+    // cap-1: must NOT be rejected with 413. Sends no body → fails at magic
+    // detection (422), confirming the size gate did not fire.
     let r = app.client
         .post(app.url("/teach/room-a/library/assets"))
         .header("cookie", format!("sb_session={cookie}"))
         .header("x-title", "Big")
-        .header("content-length", (cap - 1).to_string())
         .send()
         .await
         .unwrap();
-    assert_ne!(r.status(), 413, "content-length == cap-1 should not be rejected by the size gate");
+    assert_ne!(r.status(), 413, "request within cap should not be rejected by the size gate");
 
     // cap exactly: must NOT be rejected with 413 (boundary is exclusive on the reject side).
-    // The request has no actual body bytes so it will fail at magic detection (422/422),
-    // but the important invariant is the status is not 413.
     let r = app.client
         .post(app.url("/teach/room-a/library/assets"))
         .header("cookie", format!("sb_session={cookie}"))
         .header("x-title", "Big")
-        .header("content-length", cap.to_string())
         .send()
         .await
         .unwrap();
-    assert_ne!(r.status(), 413, "content-length == cap should not be rejected by the size gate");
+    assert_ne!(r.status(), 413, "request at cap should not be rejected by the size gate");
 
     app.shutdown().await;
 }

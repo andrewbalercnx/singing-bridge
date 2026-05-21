@@ -1,0 +1,715 @@
+<!doctype html><html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sprint Roadmap — singing-bridge</title>
+<link rel="stylesheet" href="doc-style.css">
+</head>
+<body>
+<div class="layout">
+<nav>
+  <div class="nav-title">Sprint Roadmap</div>
+  <a href="#overview">Overview</a>
+  <a href="#principles">Design Principles</a>
+  <a href="#deployment">Deployment Target</a>
+  <a href="#s1">S1 · Signalling + Lobby</a>
+  <a href="#s2">S2 · Hi-Fi Audio</a>
+  <a href="#s3">S3 · Video + Browser Gate</a>
+  <a href="#s4">S4 · Bandwidth Adaptation</a>
+  <a href="#s5">S5 · Production Deploy</a>
+  <a href="#s6">S6 · Session Recording</a>
+  <a href="#s7">S7 · In-session Chat</a>
+  <a href="#s8">S8 · Warm Room UI</a>
+  <a href="#s9">S9 · Lobby Completion</a>
+  <a href="#s10">S10 · Password Auth</a>
+  <a href="#s11">S11 · Session History</a>
+  <a href="#s11a">S11A · S11 Remediation</a>
+  <a href="#s12">S12 · Accompaniment Backend</a>
+  <a href="#s12a">S12A · Backend Gap Closure</a>
+  <a href="#s13">S13 · Library UI</a>
+  <a href="#s14">S14 · In-session Playback</a>
+  <a href="#s15">S15 · MIDI Keyboard</a>
+  <a href="#s16">S16 · Persistent Database</a>
+  <a href="#s17">S17 · Teacher Dashboard</a>
+  <a href="#s18-noop">S18 · No-headphones (deferred)</a>
+  <a href="#s18">S18 · Shared PostgreSQL</a>
+  <a href="#s19">S19 · PG App Migration</a>
+  <a href="#s20">S20 · No-headphones + iOS</a>
+  <a href="#s22">S22 · Azure Blob Storage</a>
+  <a href="#s23">S23 · Single-pass OMR</a>
+  <a href="#s24">S24 · Synthesis Modal</a>
+  <a href="#s25">S25 · Bot Peer</a>
+  <a href="#s26">S26 · Accompaniment Lobby</a>
+  <a href="#s27">S27 · Security Triage</a>
+  <a href="#s28">S28 · CI Infrastructure</a>
+  <a href="#s29">S29 · JS + Sidecar Tests</a>
+  <a href="#s30">S30 · Code Quality Debt</a>
+  <a href="#s31">S31 · Token Compression</a>
+  <a href="#s32a">S32A · Invitation Backend</a>
+  <a href="#s32b">S32B · Student Return Auth</a>
+  <a href="#s32c">S32C · Teacher Visibility</a>
+</nav>
+<main>
+  <div class="hero">
+    <div class="hero-eyebrow">singing-bridge</div>
+    <h1>Sprint Roadmap</h1>
+    <p class="subtitle">Browser-based high-fidelity audio/video tool for singing lessons — 2026</p>
+  </div>
+
+  <section id="overview"><h2>Product Overview</h2>
+    <p>Browser-based, low-friction, high-fidelity audio/video tool for singing lessons. A teacher has a persistent, magic-link–authenticated room at a stable URL (<code>/teach/&lt;slug&gt;</code>). Students visit that URL, enter an email, and wait in a lobby where the teacher sees their email, browser, and device class. The teacher manually admits one student at a time into a bidirectional full-fidelity A/V session.</p>
+  </section>
+
+  <section id="principles"><h2>Design Principles</h2>
+    <div class="col2">
+      <div class="card">
+        <strong>Zero-friction join</strong>
+        <p>Student install is "go to a webpage, enter email" — no downloads, no device pickers, no options.</p>
+      </div>
+      <div class="card">
+        <strong>Fidelity over latency</strong>
+        <p>Audio fidelity is prioritised over latency; latency is minimised where it doesn't compromise fidelity.</p>
+      </div>
+      <div class="card">
+        <strong>Bidirectional high fidelity</strong>
+        <p>The teacher often demonstrates — both directions must be full-fidelity.</p>
+      </div>
+      <div class="card">
+        <strong>DSP off by default</strong>
+        <p>AEC/NS/AGC off by default; headphones recommended via a single setup note.</p>
+      </div>
+      <div class="card">
+        <strong>Graceful degradation</strong>
+        <p>When bandwidth tightens, audio to the teacher is the last thing dropped.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="deployment"><h2>Deployment Target</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Layer</th><th>Provider</th><th>Detail</th></tr></thead>
+        <tbody>
+          <tr><td>Compute / storage</td><td>Azure</td><td>Container Apps (Rust server), VM (coturn), PostgreSQL</td></tr>
+          <tr><td>Edge / DNS / TLS / email</td><td>Cloudflare</td><td>Pattern reused from prior rcnx.io projects</td></tr>
+          <tr><td>Production URL</td><td>—</td><td><code>singing.rcnx.io</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ─── SPRINT 1 ─────────────────────────────────────────── -->
+  <section id="s1"><h2>Sprint 1 · Signalling Foundation + Teacher Identity + Lobby <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> A teacher can sign up via magic link, claim a stable room URL, and admit one student from a live lobby into a peer-to-peer data channel.</p>
+    <p><strong>Completed:</strong> 2026-04-17, commit <code>b91a8c1</code> (code review APPROVED R2)</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li>Rust server (axum) with WebSocket signalling and static-asset serving</li>
+        <li>Teacher auth: magic-link email flow; SQLite for accounts, tokens, and room slugs</li>
+        <li>Teacher-chosen room slug at signup, validated against a reserved-word list</li>
+        <li>Minimal browser client (HTML/JS, no bundler): requests mic/cam, opens WebSocket, exchanges SDP + ICE</li>
+        <li>Lobby: student visits <code>/teach/&lt;slug&gt;</code>, enters email, appears live in teacher's lobby; teacher admits one at a time</li>
+        <li>Active session signalling runs alongside live lobby updates</li>
+      </ul>
+    </div></details>
+    <details><summary>Exit Criteria</summary><div class="details-body">
+      <ul>
+        <li>Teacher completes magic-link signup, lands on <code>/teach/&lt;slug&gt;</code></li>
+        <li>Student visits URL, enters email; teacher admits; data channel opens and round-trips a "hello" message</li>
+        <li>Disconnect on either side cleans up lobby and session state correctly</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 2 ─────────────────────────────────────────── -->
+  <section id="s2"><h2>Sprint 2 · High-Fidelity Bidirectional Audio <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Full-fidelity bidirectional Opus audio with browser DSP disabled and music-mode codec settings.</p>
+    <p><strong>Completed:</strong> 2026-04-17, commit <code>ea612cf</code> (APPROVED R2)</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li><code>getUserMedia</code> constraints: <code>echoCancellation: false</code>, <code>noiseSuppression: false</code>, <code>autoGainControl: false</code>, <code>sampleRate: 48000</code>, <code>channelCount: 2</code></li>
+        <li>Opus music mode via SDP munging: <code>stereo=1; maxaveragebitrate=128000; useinbandfec=1; cbr=0</code></li>
+        <li><code>playoutDelayHint: 0</code> on remote audio tracks</li>
+        <li>Join page shows one setup note: "Please wear headphones" with tooltip</li>
+        <li>Debug overlay (dev builds) reporting latency, codec params, packet loss</li>
+        <li>Loopback latency harness: mic→speaker round-trip measurement</li>
+      </ul>
+    </div></details>
+    <details><summary>Exit Criteria</summary><div class="details-body">
+      <ul>
+        <li>Both sides report high-fidelity audio (no pumping, no pitch modulation, clear sibilants)</li>
+        <li>SDP confirms Opus at 128 kbps, stereo, music mode, FEC on</li>
+        <li>One-way latency on LAN measurably lower than default WebRTC configuration</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 3 ─────────────────────────────────────────── -->
+  <section id="s3"><h2>Sprint 3 · Video Track + Two-tile UI + Browser Compatibility Gating <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Add bidirectional video, deliver a clean two-tile interface, and handle browser compatibility at the landing page.</p>
+    <p><strong>Completed:</strong> 2026-04-17, commit <code>07800f4</code> (APPROVED R2, 95% convergence)</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li>Video track (VP8 default; H.264 fallback)</li>
+        <li>Browser UI: student view — large teacher tile, small self-preview, controls; teacher view — large student tile + live lobby panel</li>
+        <li>Browser detection at landing page: <span class="badge badge-green">Supported</span> Chrome/Edge/Firefox/Safari desktop → proceed silently; <span class="badge badge-orange">Degraded</span> iOS Safari, Android Firefox → warn; <span class="badge badge-red">Blocked</span> in-app browsers → block</li>
+        <li>Teacher lobby entry: email, browser+version, device class, degradation flag</li>
+        <li>Mute / video-off / end-call without SDP renegotiation</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 4 ─────────────────────────────────────────── -->
+  <section id="s4"><h2>Sprint 4 · Bandwidth Adaptation + Quality Hardening <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Degrade gracefully under constrained bandwidth in a defined priority order, protecting audio-to-teacher as the last thing dropped.</p>
+    <p><strong>Completed:</strong> 2026-04-17, commit <code>22a46bf</code> (APPROVED R3)</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <p>RTCP-feedback-driven adaptive bitrate — degradation order:</p>
+      <div class="flow">
+        <div class="flow-step"><div class="flow-connector"><div class="flow-num">1</div><div class="flow-line"></div></div><div class="flow-content"><strong>Student→teacher video</strong><p>Resolution / bitrate first to be dropped</p></div></div>
+        <div class="flow-step"><div class="flow-connector"><div class="flow-num">2</div><div class="flow-line"></div></div><div class="flow-content"><strong>Teacher→student video</strong><p>Resolution / bitrate</p></div></div>
+        <div class="flow-step"><div class="flow-connector"><div class="flow-num">3</div><div class="flow-line"></div></div><div class="flow-content"><strong>Teacher→student audio</strong><p>Floor: 48 kbps</p></div></div>
+        <div class="flow-step"><div class="flow-connector"><div class="flow-num">4</div><div class="flow-line"></div></div><div class="flow-content"><strong>Student→teacher audio</strong><p>Floor: 96 kbps — never drop; this is the teacher's diagnostic signal</p></div></div>
+      </div>
+      <ul>
+        <li>Opus FEC tuning; video NACK / RED</li>
+        <li>Connection quality indicator: packet loss %, estimated latency, bandwidth headroom</li>
+        <li>Network-impairment test harness (<code>tc netem</code>): behaviour verified at 2% loss / 20 ms jitter</li>
+        <li>Automatic reconnect on transient drop (target: ≤ 5 s)</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 5 ─────────────────────────────────────────── -->
+  <section id="s5"><h2>Sprint 5 · Azure + Cloudflare Deployment + TURN + Session Log <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Ship to production at <code>singing.rcnx.io</code>, on Azure behind Cloudflare, with TURN for NAT traversal and a minimal session log.</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li>Bicep IaC: Container Apps (Rust server), SQLite on attached volume, coturn on Azure VM with static IP, Cloudflare DNS/TLS/CDN</li>
+        <li>Magic-link email via Cloudflare (rcnx.io pattern)</li>
+        <li>Session log: start time, duration, peak packet loss, browser/device (hashed email + session id only)</li>
+        <li>Abuse mitigation: per-room lobby cap (10), per-IP rate limit, teacher-initiated block</li>
+        <li>Deployment runbook in <code>knowledge/runbook/</code></li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 6 ─────────────────────────────────────────── -->
+  <section id="s6"><h2>Sprint 6 · Session Recording <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Teacher can record a lesson, send the recording link by email, and manage their recording library.</p>
+    <p><strong>Completed:</strong> 2026-04-18, commit <code>8b57461</code> (APPROVED R4)</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li>Teacher "Record" button; student consent banner; "REC" indicator on both sides</li>
+        <li>Client-side <code>MediaRecorder</code>: Web Audio mixes teacher mic + student audio; WebM output; upload to Azure Blob on session end</li>
+        <li>Post-session modal: pre-filled student email; server generates 256-bit access token (stored as SHA-256 hash); email delivered via Cloudflare</li>
+        <li><code>/recording/&lt;token&gt;</code> email gate: SHA-256 check; 3 failed attempts disables token and notifies teacher</li>
+        <li>Teacher recording library: <code>/teach/&lt;slug&gt;/recordings</code> — sortable list; send/delete actions; 24 h soft-delete grace</li>
+        <li>SQLite table <code>recordings</code>; Azure Blob container; background cleanup task</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 7 ─────────────────────────────────────────── -->
+  <section id="s7"><h2>Sprint 7 · In-session Chat + Lobby Messaging <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Bidirectional in-session chat; one-way teacher→waiting-student lobby message.</p>
+    <p><strong>Completed:</strong> 2026-04-18, commit <code>2de1433</code> (APPROVED R4)</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li>Chat panel (ephemeral; 500-char cap; <code>PayloadTooLarge</code> error)</li>
+        <li>Lobby "Message" action: teacher types, student sees toast before admission</li>
+        <li>New protocol messages: <code>ClientMsg::Chat</code>, <code>ClientMsg::LobbyMessage</code>, <code>ServerMsg::Chat</code>, <code>ServerMsg::LobbyMessage</code>, <code>ErrorCode::ChatNotInSession</code></li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 8 ─────────────────────────────────────────── -->
+  <section id="s8"><h2>Sprint 8 · Variation A "The Warm Room" Session UI <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Implement the "Warm Room" brief — breath ring, audio meters, muted banner, control cluster — wired to real WebRTC audio/video.</p>
+    <p><strong>Completed:</strong> 2026-04-19, commit <code>644063e</code> (APPROVED R3)</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li><code>session-ui.js</code>: <code>mount(container, opts)</code> → <code>{ teardown, setRemoteStream }</code></li>
+        <li><code>theme.css</code>: design tokens + session layout; self-hosted Fraunces + Poppins WOFF2 fonts</li>
+        <li><code>teacher.html</code> / <code>student.html</code> replaced static tiles with <code>#session-root</code></li>
+        <li>27 JS tests covering fmtTime, deriveToggleView, buildBaselineStrip, buildMutedBanner, runAudioLoop, mount lifecycle, XSS</li>
+        <li>185 total JS tests, all Rust tests pass</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 9 ─────────────────────────────────────────── -->
+  <section id="s9"><h2>Sprint 9 · Lobby Completion + Warm Room Chat <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Complete the pre-session experience for both parties and deliver Warm Room–styled chat.</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li>Pre-session self-check screen: camera preview, mic level, headphones confirmation toggle</li>
+        <li><code>HeadphonesConfirmed</code> flows server-side; teacher lobby entry shows live headphones chip</li>
+        <li>Warm Room chat drawer (<code>session-ui.js</code>): slide-up panel, unread dot</li>
+        <li>Warm Room lobby message toast (<code>lobby-toast.js</code>): auto-dismiss with fade</li>
+        <li>New test files: <code>self-check.test.js</code>, <code>lobby-toast.test.js</code>; Rust <code>ws_headphones.rs</code></li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 10 ─────────────────────────────────────────── -->
+  <section id="s10"><h2>Sprint 10 · Password Auth — Replace Magic Link <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Replace the one-shot magic-link flow with a conventional email + password account.</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li>DB migration: <code>password_hash</code> (Argon2id) column on <code>teachers</code></li>
+        <li><code>/auth/register</code>, <code>/auth/login</code>, <code>/auth/logout</code> routes; session cookie <code>HttpOnly; Secure; SameSite=Strict</code></li>
+        <li>Rate-limit per IP; account lockout 15 min after 10 consecutive failures</li>
+        <li>Magic-link retained as password-reset fallback; removed from hot path</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 11 ─────────────────────────────────────────── -->
+  <section id="s11"><h2>Sprint 11 · Persistent Student Records + Session History <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Give the teacher a history view — who they taught, when, and how long.</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li><code>students</code> table; <code>session_events</code> table; student record upserted on <code>LobbyJoin</code> admission</li>
+        <li><code>/teach/&lt;slug&gt;/history</code> page: reverse-chronological, with recording links</li>
+        <li>Cleanup job: soft-delete (archived) after 90 days</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 11A ─────────────────────────────────────────── -->
+  <section id="s11a"><h2>Sprint 11A · Sprint 11 Findings Remediation <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Close all remaining open findings from Sprint 11 — one security fix, two WONTFIX disposals, targeted code-quality improvements. No new features.</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li><code>Cache-Control: no-store</code> on <code>/teach/&lt;slug&gt;/history</code></li>
+        <li><code>StudentId</code> and <code>SessionEventId</code> as opaque newtypes (<code>#[sqlx(transparent)]</code>)</li>
+        <li>Session-history block in <code>admit()</code> extracted to a private helper</li>
+        <li>Rename <code>duration_s</code> → <code>duration_display</code>; rename <code>ActiveSession::student_id</code> → <code>session_student_id</code></li>
+        <li>Replace 100 ms real sleep in test with polling loop</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 12 ─────────────────────────────────────────── -->
+  <section id="s12"><h2>Sprint 12 · Accompaniment Pipeline + Library Backend <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Promote the PDF-to-audio pipeline from spike to production sidecar; build DB schema and all REST API routes for the accompaniment library.</p>
+    <p><strong>Completed:</strong> 2026-04-21, commit <code>e362ed5</code></p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li>Python sidecar (<code>sidecar/</code>): Flask service, Bearer auth, endpoints <code>/omr</code> <code>/list-parts</code> <code>/extract-midi</code> <code>/bar-timings</code> <code>/bar-coords</code> <code>/rasterise</code> <code>/synthesise</code> <code>/healthz</code></li>
+        <li>Bounded inputs: 50 MB max, 40 pages, DPI ≤ 300, <code>tempo_pct</code> 25–300, <code>transpose_semitones</code> −12–12</li>
+        <li><code>sidecar/Dockerfile</code>: Python 3.12 + FluidSynth + FluidR3_GM + Java 17 (Audiveris)</li>
+        <li>DB migration <code>0006_accompaniments.sql</code>: <code>accompaniments</code> and <code>accompaniment_variants</code> tables</li>
+        <li>Rust sidecar client with SSRF-validated <code>SIDECAR_URL</code>; <code>Authorization: Bearer</code> on every request</li>
+        <li>Library routes: teacher-session-gated; upload (PDF/MIDI/WAV); post parts/MIDI/rasterise/synthesise/delete</li>
+        <li>In-memory <code>MediaTokenStore</code> (cap 1000, 5-min TTL); Azure SAS URL for production</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 12A ─────────────────────────────────────────── -->
+  <section id="s12a"><h2>Sprint 12A · Accompaniment Backend — Gap Closure <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Close eleven gaps between the approved Sprint 12 plan and what was delivered.</p>
+    <p><strong>Completed:</strong> 2026-04-21, commit <code>e362ed5</code> (plan APPROVED R6)</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li>WAV direct upload → auto-creates <code>accompaniment_variants</code> row (<code>tempo_pct=100</code>)</li>
+        <li><code>Content-Length</code> > 50 MB → 413 before body read</li>
+        <li><code>AppError::SidecarUnavailable</code> (503) and <code>AppError::SidecarBadInput</code> (422)</li>
+        <li>Structured upload error codes: <code>CONTENT_TYPE_MISMATCH</code>, <code>UNSUPPORTED_FILE_TYPE</code></li>
+        <li>Missing integration tests #2–5, #8–10, #12 from Sprint 12 test strategy</li>
+        <li><code>docker-compose.yml</code> + <code>.env.example</code> at repo root</li>
+        <li>E2E sidecar stub + <code>library.spec.ts</code></li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 13 ─────────────────────────────────────────── -->
+  <section id="s13"><h2>Sprint 13 · Library Management UI <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Browser-based interface for building and managing the accompaniment library, wired to the Sprint 12 JSON API.</p>
+    <p><strong>Completed:</strong> 2026-04-23, commit <code>e116b95</code> (APPROVED R5)</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li><code>web/templates/library.html</code> + <code>web/assets/library.js</code></li>
+        <li>Asset list, upload panel (drag-and-drop or file picker; auto-detects PDF/MIDI/WAV)</li>
+        <li>Per-asset OMR flow: "Run OMR" → part picker → "Extract MIDI" → "Rasterise pages"</li>
+        <li>Per-asset synthesise form: label, tempo %, transpose, respect-repeats toggle</li>
+        <li>Sidecar 503 → "Sheet music tools unavailable" banner</li>
+        <li><code>library.test.js</code>: upload flow, OMR multi-step, synthesise form validation, delete, 503 banner</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 14 ─────────────────────────────────────────── -->
+  <section id="s14"><h2>Sprint 14 · In-session Accompaniment Playback + Score View <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Teacher selects a backing track during a lesson; both parties hear it and see a synchronised bar-by-bar score walkthrough.</p>
+    <p><strong>Completed:</strong> 2026-04-23 (APPROVED R3, 38% convergence, 84 findings closed)</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li>WS protocol: <code>AccompanimentPlay</code>, <code>AccompanimentPause</code>, <code>AccompanimentStop</code> (teacher only); <code>AccompanimentState</code> broadcast; student sending → <code>ErrorCode::Forbidden</code></li>
+        <li><code>accompaniment-drawer.js</code>: <code>mount()</code> → <code>{ teardown, updateState }</code>; teacher controls; student read-only; local clock with <code>tempo_pct / 100</code> bar-lookup</li>
+        <li><code>score-view.js</code>: rasterised page display with bar-highlight overlay; degrades to audio-only gracefully</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 15 ─────────────────────────────────────────── -->
+  <section id="s15"><h2>Sprint 15 · Web MIDI Keyboard Recording <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Teacher can record a live MIDI keyboard performance directly into the accompaniment library.</p>
+    <p><strong>Completed:</strong> 2026-04-23, commit <code>f13e8b8</code> (APPROVED R3)</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li>Web MIDI API integration in <code>library.js</code>: enumerate MIDI input devices; "Record from keyboard" button</li>
+        <li>Recording UI: device picker, record/stop, real-time note visualisation</li>
+        <li>MIDI capture: <code>note_on</code> / <code>note_off</code> / <code>control_change</code> with timestamps; serialised to Type-1 MIDI in-browser</li>
+        <li>Upload to existing <code>POST /api/accompaniments/:id/midi</code></li>
+        <li>Graceful degradation if <code>navigator.requestMIDIAccess</code> unavailable</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 16 ─────────────────────────────────────────── -->
+  <section id="s16"><h2>Sprint 16 · Persistent Database <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Replace ephemeral SQLite-on-<code>/tmp</code> with a durable database so teacher data survives deploys.</p>
+    <p><strong>Completed:</strong> 2026-04-23, commit <code>a57792a</code> (APPROVED R6, 81% convergence)</p>
+    <div class="callout-info"><strong>Note</strong> Azure Container Apps mount Azure Files over SMB, which does not support POSIX advisory locks SQLite WAL mode requires. Previous workaround was <code>SB_DATA_DIR=/tmp</code> — data wiped on every redeploy.</div>
+    <details><summary>Options Evaluated</summary><div class="details-body">
+      <div class="table-wrap"><table>
+        <thead><tr><th>Option</th><th>Operational Complexity</th><th>Robustness</th><th>Est. Monthly Cost</th></tr></thead>
+        <tbody>
+          <tr><td>A. SQLite on Azure Premium SSD P2</td><td>Low</td><td>Medium</td><td>~$2–3</td></tr>
+          <tr><td>B. Turso (libSQL cloud)</td><td>Low-medium</td><td>Medium-high</td><td>Free → $29/mo Scaler</td></tr>
+          <tr><td>C. Neon (serverless PostgreSQL)</td><td>Medium</td><td>High</td><td>Free → $19/mo Launch</td></tr>
+          <tr><td>D. Azure PostgreSQL Flexible Server B1ms</td><td>Medium</td><td>High</td><td>~$13–17/mo</td></tr>
+        </tbody>
+      </table></div>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 17 ─────────────────────────────────────────── -->
+  <section id="s17"><h2>Sprint 17 · Teacher Dashboard + Session UI Redesign <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Replace the single-page teacher UI with a clear dashboard hub and a properly laid-out session view.</p>
+    <p><strong>Completed:</strong> 2026-04-23, commit <code>a39a5be</code> (APPROVED R4, 87% convergence)</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li>Teacher dashboard at <code>/teach/&lt;slug&gt;/dashboard</code>: three panels — Lobby (live WS), Recordings, Library; "Go Live" button</li>
+        <li>Three-zone session layout: other-view (~65%), accompaniment panel (~30%, collapsible), self-view PiP overlay</li>
+        <li>Icon-only control bar: mic mute, camera mute, leave call, accompaniment toggle; SVG with <code>aria-label</code></li>
+        <li>Accompaniment panel: position slider, pause/resume, score-viewer toggle; panel state in <code>sessionStorage</code></li>
+        <li>Teacher arriving at <code>/teach/&lt;slug&gt;</code> while authenticated → redirected to dashboard; unauthenticated → <code>student.html</code> (no change)</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 18 (DEFERRED / RENUMBERED) ──────────────────── -->
+  <section id="s18-noop"><h2>Sprint 18 (original) · No-headphones Support + iOS <span class="badge badge-open">NOT STARTED</span></h2>
+    <div class="callout-warn"><strong>Note</strong> This sprint was renumbered — its content was delivered as Sprint 20. Sprint 18 was repurposed for the Shared PostgreSQL platform work below.</div>
+    <p>Content delivered as <a href="#s20">Sprint 20</a>.</p>
+  </section>
+
+  <!-- ─── SPRINT 18 (REAL) ─────────────────────────────────── -->
+  <section id="s18"><h2>Sprint 18 · Shared PostgreSQL Platform <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Promote <code>vvp-postgres</code> to a governed, multi-project shared service so singing-bridge (and future RCNX projects) can use persistent PostgreSQL.</p>
+    <p><strong>Completed:</strong> 2026-04-24, commit <code>856a4b7</code> (plan APPROVED R5, code APPROVED R2)</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li><code>rcnx-shared-rg</code> resource group; <code>vvp-postgres</code> moved in; public access + <code>AllowAzureServices</code> enabled</li>
+        <li><code>singing_bridge</code> database and <code>sbapp</code> least-privilege role; <code>citext</code> extension</li>
+        <li><code>rcnx-shared-kv</code> Key Vault with admin + per-project connection strings (RBAC)</li>
+        <li><code>SB_DATABASE_URL</code> secret pre-positioned in singing-bridge Container App</li>
+        <li><code>infra/bicep/shared-postgres.bicep</code> and <code>infra/bicep/shared-keyvault.bicep</code> committed and idempotent</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 19 ─────────────────────────────────────────── -->
+  <section id="s19"><h2>Sprint 19 · PostgreSQL Application Migration <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Migrate singing-bridge from SQLite to PostgreSQL so data persists across deploys.</p>
+    <p><strong>Completed:</strong> 2026-04-25, commit <code>3bbfd38</code> (APPROVED R2, 92% convergence)</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li><code>sqlx</code> feature: <code>sqlite</code> → <code>postgres</code>; <code>SqlitePool</code> → <code>PgPool</code> throughout</li>
+        <li>All 6 migration files rewritten for Postgres (BIGSERIAL, BYTEA, CITEXT, <code>$N</code> placeholders)</li>
+        <li><code>INSERT OR IGNORE</code> → <code>INSERT … ON CONFLICT DO NOTHING</code></li>
+        <li>Per-test Postgres DB (unique name, dropped on shutdown); <code>DATABASE_TEST_URL</code> env var</li>
+        <li>Bicep updated: <code>SB_DATABASE_URL</code> wired; <code>SB_DATA_DIR</code> removed</li>
+        <li>All 14 existing Rust integration tests pass on Postgres</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 20 ─────────────────────────────────────────── -->
+  <section id="s20"><h2>Sprint 20 · Lesson Support for Students Without Headphones (and iOS) <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> A complete singing lesson works end-to-end for students on speakers or iOS, with no audible echo at the teacher and no fidelity regression for headphone students.</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li>Three-state acoustic profile: <code>Headphones</code> / <code>Speakers</code> / <code>IosForced</code> — auto-detected at join, propagated via WS</li>
+        <li>When profile ≠ <code>Headphones</code>: teacher's local audio element muted; in-drawer banner explains why</li>
+        <li>VAD-driven chat mode: energy + hysteresis on teacher's outbound mic; emits <code>ChattingMode { enabled }</code> WS message; 3 s hangover; gated while accompaniment playing</li>
+        <li>On <code>ChattingMode { enabled: true }</code>: student calls <code>applyConstraints({ echoCancellation: true, noiseSuppression: true })</code></li>
+        <li>iOS → <code>IosForced</code> profile; browser compatibility tier updated from "degraded" to "Supported"</li>
+        <li>No DB migration; no SDP renegotiation on any transition</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 22 ─────────────────────────────────────────── -->
+  <section id="s22"><h2>Sprint 22 · Azure Blob Storage <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Replace ephemeral <code>DevBlobStore</code> with persistent Azure Blob Storage.</p>
+    <p><strong>Completed:</strong> 2026-04-26</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li><code>AzureBlobStore</code> implementing <code>BlobStore</code> trait via <code>object_store</code> crate (azure feature)</li>
+        <li><code>get_url</code> returns short-lived SAS URL (TTL = <code>media_token_ttl_secs</code>)</li>
+        <li>Config: <code>SB_AZURE_STORAGE_CONNECTION_STRING</code> + <code>SB_AZURE_STORAGE_CONTAINER</code>; absent → <code>DevBlobStore</code></li>
+        <li>Azure Storage Account + container in <code>sb-prod-rg</code>; secret in KV; Container App env wired</li>
+        <li><code>DevBlobStore</code> retained for local dev</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 23 ─────────────────────────────────────────── -->
+  <section id="s23"><h2>Sprint 23 · Single-pass OMR <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Run Audiveris exactly once per PDF by caching MusicXML in blob storage and computing bar coords + parts list in the same sidecar call.</p>
+    <p><strong>Completed:</strong> 2026-04-26</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li>Migration <code>0008_musicxml_blob_key.sql</code>: adds <code>musicxml_blob_key TEXT</code> to <code>accompaniments</code></li>
+        <li>Sidecar <code>/omr</code> response gains <code>parts</code> and <code>bar_coords</code> — list-parts folded in</li>
+        <li><code>post_parts</code> stores MusicXML to blob and bar_coords to DB</li>
+        <li><code>post_midi</code> reads MusicXML from blob; falls back to re-OMR if blob missing</li>
+        <li><code>post_rasterise</code> skips <code>/bar_coords</code> when already in DB</li>
+        <li><code>SidecarClient.list_parts()</code> removed</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 24 ─────────────────────────────────────────── -->
+  <section id="s24"><h2>Sprint 24 · Synthesis Modal + Variant Management <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> After OMR succeeds, teacher can create named synthesis variants via a modal dialog — selecting voices, tempo, transpose, and a name.</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li>"Create Backing Track" modal: opens automatically after OMR polling completes; voice checkboxes, label, tempo %, transpose, respect-repeats toggle</li>
+        <li>Frontend orchestrates: <code>POST /midi</code> (if from PDF) → <code>POST /variants</code>; spinner during synthesis</li>
+        <li>On success: modal closes, variant row prepended; on error: inline message, teacher can retry</li>
+        <li>Variant list: label, tempo/transpose badge, Delete button, "Use in lesson" affordance</li>
+        <li>Existing inline synthesis form removed</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 25 ─────────────────────────────────────────── -->
+  <section id="s25"><h2>Sprint 25 · Bot Peer for Manual UX Testing <span class="badge badge-blue">IN PROGRESS</span></h2>
+    <p><strong>Goal:</strong> A single developer can invoke one HTTP endpoint to spawn a scripted bot that joins a live session as teacher or student.</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li><code>SB_TEST_PEER</code> env flag gates dev-only routes: <code>GET /test-peer</code> and <code>GET /test-peer/session</code></li>
+        <li>One-time token store (30 s TTL); per-slug concurrency guard (409 if bot already running)</li>
+        <li><code>scripts/test_peer.py</code>: Playwright headless Chromium; TTS WAVs via <code>gtts</code>; teacher bot auto-admits + sends <code>AccompanimentPlay</code>; student bot speaks scripted phrases; 3-minute hard timeout</li>
+        <li><code>window._sbSend</code> exposed on localhost in <code>teacher.js</code></li>
+        <li><code>data-testid="admit-btn"</code> and <code>data-testid="session-active"</code> in lobby and session UI</li>
+      </ul>
+    </div></details>
+    <details><summary>Exit Criteria</summary><div class="details-body">
+      <ul>
+        <li><code>GET /test-peer?slug=X&amp;mode=student</code> → bot joins, human teacher admits, hears TTS within 10 s</li>
+        <li><code>GET /test-peer?slug=X&amp;mode=teacher</code> → bot admits human student, plays accompaniment + TTS</li>
+        <li>Bot exits cleanly after 3 min; no zombie Playwright processes</li>
+        <li>Route absent (404) when <code>SB_TEST_PEER</code> unset; 409 on duplicate bot for same slug</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 26 ─────────────────────────────────────────── -->
+  <section id="s26"><h2>Sprint 26 · Accompaniment Drawer Lobby Mode <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Teacher can browse, select, and preview their accompaniment tracks while waiting in the lobby — before any student has connected.</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li><code>sbAccompanimentDrawer</code> mounts once at page load (not inside <code>onPeerConnected</code>) with a stub <code>sendWs</code></li>
+        <li>New handle methods: <code>setSendWs(fn)</code>, <code>setGetOneWayLatencyMs(fn)</code>, <code>enterLobbyMode()</code>, <code>exitLobbyMode()</code></li>
+        <li>Lobby preview mode: clicking Play plays audio locally via <code>_lobbyAudio</code>; no WS message sent</li>
+        <li><code>teacher.js</code>: drawer mount + track fetch moved to <code>init()</code>; wired/unwired in <code>onPeerConnected</code>/<code>onPeerDisconnected</code></li>
+        <li><code>theme.css</code> <code>.sb-accmp-panel--lobby</code> modifier for visual distinction</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 27 ─────────────────────────────────────────── -->
+  <section id="s27"><h2>Sprint 27 · Security + Critical Debt Triage <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Close the live security gap in the library page, harden the upload pipeline, and formally resolve the findings tracker backlog from Sprints 4–26.</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li>Bulk-sweep Sprints 4, 8, 9 findings trackers (all-OPEN ghost trackers; verify and mark ADDRESSED or WONTFIX)</li>
+        <li>Upload resource bounds: <code>DefaultBodyLimit</code> middleware on library asset upload routes; byte-cap in sidecar for all processing endpoints</li>
+        <li>Audit <code>AccompanimentPlay</code> ownership: confirm <code>fetch_and_validate_variant</code> scopes both asset and variant to <code>teacher_id</code>; cross-teacher play integration test</li>
+        <li>Restore <code>production</code> environment gate in CI deploy job with manual approval rule</li>
+        <li>Fix ADR-0002 PostgreSQL onboarding: schema grant steps, password-generation standard reference</li>
+        <li>Document accepted-risk items: sidecar <code>securityContext</code>, backup storage shared-key auth</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 28 ─────────────────────────────────────────── -->
+  <section id="s28"><h2>Sprint 28 · CI Test Infrastructure — Eliminate WAN Latency <span class="badge badge-green">COMPLETE</span></h2>
+    <p><strong>Goal:</strong> Cut integration test CI time from ~13 minutes to under 5 minutes by replacing Azure WAN PostgreSQL with a local GitHub Actions service container.</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li>Add <code>postgres:15</code> service container to <code>test</code> job in CI; set <code>DATABASE_TEST_URL</code> to <code>postgres://postgres:test@localhost/postgres</code></li>
+        <li>Remove <code>binary(ws_accompaniment)</code> serial override from <code>.config/nextest.toml</code></li>
+        <li>Revert <code>test_15</code> drain timeout from 10 s back to 3 s</li>
+        <li>Bulk-insert <code>seed_accompaniment_asset</code> (single multi-row CTE)</li>
+        <li>Document local vs CI vs production DB distinction in <code>Documentation/conventions.md</code></li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 29 ─────────────────────────────────────────── -->
+  <section id="s29"><h2>Sprint 29 · Test Infrastructure — JS Utilities, Sidecar, and Regression Guards <span class="badge badge-orange">PENDING</span></h2>
+    <p><strong>Goal:</strong> Add automated test coverage for the audio capture pipeline (untested core value) and the sidecar endpoints (untested cross-language interface).</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li>Export and test <code>pitch-engine.js</code>, <code>recorder.js</code>, <code>recording-gate.js</code></li>
+        <li>Sidecar endpoint tests in <code>sidecar/tests/test_app.py</code>: one happy-path + one error-path per endpoint for <code>/rasterise</code>, <code>/render-score</code>, <code>/bar-coords</code>, <code>/midi-to-musicxml</code>, <code>/synthesise</code></li>
+        <li>Rust integration test: <code>AccompanimentPlay</code> with <code>respect_repeats=true</code></li>
+        <li><code>ChattingMode</code> teacher-side non-relay invariant test (Sprint 20 #48)</li>
+        <li><code>home.js</code> unit tests: form validation, localStorage read/write, query-param pre-fill</li>
+      </ul>
+    </div></details>
+    <details><summary>Exit Criteria</summary><div class="details-body">
+      <ul>
+        <li><code>pitch-engine</code>, <code>recorder</code>, <code>recording-gate</code> each have ≥ 5 passing tests</li>
+        <li>Sidecar test suite covers all 8 active endpoints with at least happy-path + 401 cases</li>
+        <li><code>home.js</code> test file with ≥ 8 cases</li>
+        <li>Total JS test count increases by ≥ 40; CI test runtime stays under 3 minutes for the full JS suite</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 30 ─────────────────────────────────────────── -->
+  <section id="s30"><h2>Sprint 30 · Code Quality and Documentation Debt <span class="badge badge-orange">PENDING</span></h2>
+    <p><strong>Goal:</strong> Pay down accumulated function-size violations, stale documentation, and minor code-quality items so future sprints start from a clean baseline.</p>
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li>Extract <code>_correct_key_signature_pitches</code> in <code>sidecar/app.py</code> into ≤ 3 focused helpers</li>
+        <li>Extract <code>extract_measure_coords</code> barline-boundary logic into a separate function</li>
+        <li>Split <code>validate_and_reserve</code> in <code>server/src/http/test_peer.rs</code> into sub-functions</li>
+        <li>Fix <code>replace_db_name</code> fallback branch: preserve <code>?query</code> segment when URL is non-parseable</li>
+        <li>Fix <code>ROOM_KEY</code> global scope leak in <code>home.js</code>; remove dead CSS rule <code>.student-join__row</code></li>
+        <li>Sweep and close all remaining OPEN findings in Sprints 15–20, 25–26; ≤ 10 total OPEN across all sprints</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 31 ─────────────────────────────────────────── -->
+  <section id="s31"><h2>Sprint 31 · Council Materials Token Compression <span class="badge badge-green">COMPLETE</span></h2>
+    <div class="callout-info"><strong>Note</strong> Implemented in the <code>claude-council-dev</code> template and synced to this repo. Not a singing-bridge feature sprint.</div>
+    <p>Changes shipped: richer codegraph context (exports, depends, invariants, test cases per file); diff cap reduced 300→150 lines; test files rendered as structured test-case list + added lines.</p>
+    <p>Baseline for validation: source files were 66% of materials (S26); target ≤ 40%.</p>
+  </section>
+
+  <!-- ─── SPRINT 32A ────────────────────────────────────────── -->
+  <section id="s32a"><h2>Sprint 32A · Student Accounts + Invitation Backend <span class="badge badge-orange">PENDING</span></h2>
+    <p><strong>Goal:</strong> Lay the complete data and auth foundation for student accounts. A teacher sends an invitation; the student claims it, enters their display name, gains a session cookie, and lands in the lobby with their identity carried over the WebSocket. No student portal pages yet (32B). No teacher UI changes yet (32C).</p>
+
+    <div class="callout-warn"><strong>ADR-0001 amendment required</strong> ADR-0001 §Identity states: "Student: stateless. No account, no student record, no persistent state between visits." This sprint amends that constraint — additively. Guest access remains the default; student accounts are opt-in, created only via teacher invitation.</div>
+
+    <details><summary>Database Migrations</summary><div class="details-body">
+      <div class="table-wrap"><table>
+        <thead><tr><th>Table</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><td><code>student_accounts</code></td><td><code>id BIGSERIAL, email CITEXT UNIQUE, display_name TEXT NOT NULL, created_at BIGINT</code></td></tr>
+          <tr><td><code>student_magic_links</code></td><td>HMAC-SHA256 hash only; <code>kind CHECK('invite'|'login')</code>; 72 h TTL for invites, 24 h for logins; consumed on use</td></tr>
+          <tr><td><code>student_sessions</code></td><td>httpOnly, Secure, SameSite=Lax; 30-day TTL; same scheme as teacher sessions</td></tr>
+          <tr><td><code>teacher_students</code></td><td>Relationship table; <code>status CHECK('active'|'revoked')</code>; student may have multiple teachers</td></tr>
+          <tr><td><code>student_invitations</code></td><td><code>student_id</code> filled on claim; used by 32C Students panel for pending-invitation display</td></tr>
+          <tr><td><code>recordings</code> (altered)</td><td>Add <code>student_id BIGINT NULL REFERENCES student_accounts(id)</code></td></tr>
+        </tbody>
+      </table></div>
+    </div></details>
+
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li><strong>Invitation send route</strong> — <code>POST /teach/&lt;slug&gt;/students/invite</code>: teacher session required; creates <code>student_invitations</code> row; sends magic-link email (72 h TTL); rate-limited 20/teacher/hour. A minimal invite form is sufficient for this sprint — the full dashboard Students panel is 32C.</li>
+        <li><strong>Invitation claim flow</strong> — <code>GET /student/invite/&lt;token&gt;</code> renders claim page with display name field; <code>POST</code> creates/resolves account, establishes relationship, issues cookie, redirects to teacher's room</li>
+        <li>Already-authenticated claim: skip account creation; add relationship; redirect</li>
+        <li>Expired or consumed token: generic "this invitation has expired" page; response identical for unknown tokens (no enumeration)</li>
+        <li><strong>WS authenticated lobby entries</strong> — on upgrade, server checks <code>student_sessions</code> cookie; <code>LobbyEntry</code> gains optional <code>student_id</code>, <code>display_name</code>, <code>prior_session_count</code>; populated only for active <code>teacher_students</code> rows for this room; guest path unchanged</li>
+      </ul>
+    </div></details>
+
+    <details><summary>Exit Criteria</summary><div class="details-body">
+      <ul>
+        <li>Teacher POSTs invitation; email arrives; student claims, enters display name, lands in lobby — WS <code>LobbyEntry</code> has <code>display_name</code> and <code>student_id</code> set (integration test)</li>
+        <li>Already-authenticated student claims second invite: new relationship created, no new account row</li>
+        <li>Expired / unknown token → identical generic "expired" page</li>
+        <li>Authenticated student arriving at a different teacher's room → null identity fields, guest path</li>
+        <li>Guest student via raw slug URL: zero regression</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 32B ────────────────────────────────────────── -->
+  <section id="s32b"><h2>Sprint 32B · Student Return Auth + Recording Access <span class="badge badge-orange">PENDING</span></h2>
+    <p><strong>Goal:</strong> An invited student can return any day without a new invite. They sign in at <code>/student</code>, receive a magic-link, and land on a personal dashboard showing their teachers and recordings. Recordings stream directly — no email gate, no token URL. Depends on Sprint 32A.</p>
+
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li><strong>Student sign-in</strong> — <code>GET /student</code>: unauthenticated → sign-in form; authenticated → redirect to dashboard</li>
+        <li><code>POST /student/login</code> — account exists: send 24 h magic-link; unknown email: generic "ask your teacher" (no enumeration); rate-limited 5/email + 10/IP/hour</li>
+        <li><code>GET /student/auth?token=</code> — consumes token, issues cookie, redirects to dashboard</li>
+        <li><strong>Student dashboard</strong> — "Join [Teacher]'s room" buttons for active relationships; recording library (<code>student_id</code> match + SHA-256 email-hash fallback for pre-account recordings); sorted newest-first, grouped by teacher; revoked-teacher recordings still visible</li>
+        <li><strong>Authenticated recording route</strong> — <code>GET /student/recordings/:recording_id</code>: validates cookie; <code>student_id</code> or email-hash check; streams from blob; no token or email gate</li>
+        <li><code>recordings.student_id</code> written at session end when an authenticated student was in session</li>
+        <li>Existing <code>/recording/&lt;token&gt;</code> email-gate route unchanged</li>
+      </ul>
+    </div></details>
+
+    <details><summary>Exit Criteria</summary><div class="details-body">
+      <ul>
+        <li>Student (invited via 32A) signs in, lands on dashboard; "Join [Teacher]'s room" present</li>
+        <li>Session ends with recording; recording appears on dashboard; student streams it with no gate</li>
+        <li>Second teacher appears grouped separately on dashboard</li>
+        <li>Revoked student: "Join" absent for that teacher; past recordings still visible</li>
+        <li>Unknown email → generic "ask your teacher" message</li>
+        <li>5th login attempt from same IP within one hour → 429</li>
+        <li>Other student's <code>recording_id</code> → 404</li>
+      </ul>
+    </div></details>
+  </section>
+
+  <!-- ─── SPRINT 32C ────────────────────────────────────────── -->
+  <section id="s32c"><h2>Sprint 32C · Teacher Visibility — Lobby Chips + Students Panel <span class="badge badge-orange">PENDING</span></h2>
+    <p><strong>Goal:</strong> The teacher sees the benefit of student accounts in their daily workflow — authenticated students are visually distinct in the lobby, the session shows the student's name, and the dashboard gains a Students panel for managing relationships and pending invitations. Depends on 32A; can run in parallel with 32B.</p>
+
+    <details><summary>Deliverables</summary><div class="details-body">
+      <ul>
+        <li><strong>Teacher lobby UI</strong> — authenticated students: "Known" chip with display name + prior-session badge ("4 sessions"); guest rows unchanged; "Invite this guest" shortcut on guest entries (pre-filled with guest email; POSTs to 32A invite route; session not disrupted); authenticated rows omit this action</li>
+        <li><strong>Teacher session view</strong> — display name replaces email label when student is authenticated; post-session recording modal shows display name alongside email</li>
+        <li><strong>Teacher dashboard: Students panel</strong> — lists active teacher-student relationships (display name, session count, last session date) and pending invitations ("Awaiting…" until <code>accepted_at</code> is set); revoke action sets <code>status='revoked'</code>; student silently falls back to guest path on next visit</li>
+      </ul>
+    </div></details>
+
+    <details><summary>Exit Criteria</summary><div class="details-body">
+      <ul>
+        <li>Authenticated student admitted: lobby shows "Known" chip with display name and prior-session count; adjacent guest row unchanged</li>
+        <li>"Invite this guest" on a guest entry dispatches invitation email; session proceeds without disruption</li>
+        <li>Session view shows display name instead of email for authenticated student</li>
+        <li>Students panel lists active relationships with session counts and pending invitations</li>
+        <li>Revoke from Students panel: student's next visit → guest path, no error; student's recordings remain on their dashboard (32B)</li>
+      </ul>
+    </div></details>
+
+    <details><summary>Out of Scope (all three sub-sprints)</summary><div class="details-body">
+      <ul>
+        <li>Student-facing session history (future sprint)</li>
+        <li>Bulk / CSV invite</li>
+        <li>Student self-registration without teacher invitation (deliberate)</li>
+        <li>Password auth for students (magic-link only)</li>
+        <li>Push notifications to students when a teacher goes live</li>
+      </ul>
+    </div></details>
+  </section>
+
+</main>
+</div>
+</body></html>

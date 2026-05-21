@@ -4,7 +4,7 @@
 //          delete confirmation, 503 banner, rasterise, expandAsset, loadAssets,
 //          MIDI recording (encodeVlq, serializeMidi, handleMidiMessage, initMidiRecording,
 //          stopMidiCapture).
-// Last updated: Sprint 24 (2026-04-26) -- synthesis modal + variant management
+// Last updated: Sprint 27 (2026-05-21) -- show503Banner_omr_busy_swaps_message tests
 
 'use strict';
 
@@ -1577,6 +1577,40 @@ test('hide503Banner_hides_element', function () {
   bannerEl.hidden = false;
   lib.hide503Banner(bannerEl);
   assert.equal(bannerEl.hidden, true);
+});
+
+test('show503Banner_omr_busy_swaps_message', function () {
+  var unavailableMsg = makeEl();
+  unavailableMsg.hidden = false;
+  var busyMsg = makeEl();
+  busyMsg.hidden = true;
+  var bannerEl = makeBannerEl();
+  bannerEl.querySelector = function (sel) {
+    if (sel === '.sb-banner-msg--busy') return busyMsg;
+    if (sel === '.sb-banner-msg--unavailable') return unavailableMsg;
+    return null;
+  };
+  lib.show503Banner(bannerEl, { code: 'OMR_BUSY' });
+  assert.equal(bannerEl.hidden, false);
+  assert.equal(busyMsg.hidden, false, 'busy message must be revealed');
+  assert.equal(unavailableMsg.hidden, true, 'unavailable message must be hidden');
+});
+
+test('show503Banner_other_codes_show_unavailable_message', function () {
+  var unavailableMsg = makeEl();
+  unavailableMsg.hidden = true;
+  var busyMsg = makeEl();
+  busyMsg.hidden = false;
+  var bannerEl = makeBannerEl();
+  bannerEl.querySelector = function (sel) {
+    if (sel === '.sb-banner-msg--busy') return busyMsg;
+    if (sel === '.sb-banner-msg--unavailable') return unavailableMsg;
+    return null;
+  };
+  lib.show503Banner(bannerEl, { code: 'AUDIVERIS_MISSING' });
+  assert.equal(bannerEl.hidden, false);
+  assert.equal(busyMsg.hidden, true);
+  assert.equal(unavailableMsg.hidden, false);
 });
 
 // ---------------------------------------------------------------------------

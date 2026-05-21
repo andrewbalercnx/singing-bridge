@@ -2,7 +2,7 @@
 Purpose: Integration tests for the production sidecar Flask app.
          All external binaries (Audiveris, FluidSynth, ghostscript) are
          stubbed via env vars so tests run in CI without external dependencies.
-Last updated: Sprint 27 (2026-05-20) -- SIDECAR_MAX_UPLOAD_BYTES env-var tests
+Last updated: Sprint 27 (2026-05-21) -- OMR concurrency semaphore (busy / release / env-var)
 """
 import base64
 import json
@@ -118,6 +118,90 @@ def test_omr_missing_file_returns_422(client):
     r = client.post("/omr", data={}, headers=auth_headers(),
                     content_type="multipart/form-data")
     assert r.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# OMR concurrency cap (SIDECAR_OMR_CONCURRENCY)
+# ---------------------------------------------------------------------------
+
+def test_omr_returns_503_when_semaphore_exhausted(client):
+    """A second /omr request arriving while the only slot is held must
+    return 503/OMR_BUSY immediately rather than blocking the worker thread."""
+    import app as sidecar_app
+    assert sidecar_app._omr_semaphore.acquire(blocking=False)
+    try:
+        data = {"pdf": (BytesIO(b"%PDF-1.4 stub"), "x.pdf")}
+        r = client.post("/omr", data=data, headers=auth_headers(),
+                        content_type="multipart/form-data")
+        assert r.status_code == 503
+        assert r.json["code"] == "OMR_BUSY"
+        # Message asks the user to wait (not retry) so the UX surfaces a
+        # transient-state cue distinct from permanent unavailability.
+        msg = r.json["error"].lower()
+        assert "busy" in msg
+        assert "wait" in msg
+    finally:
+        sidecar_app._omr_semaphore.release()
+
+
+def test_bar_coords_returns_503_when_semaphore_exhausted(client):
+    """/bar-coords shares the same semaphore as /omr because both run Audiveris."""
+    import app as sidecar_app
+    assert sidecar_app._omr_semaphore.acquire(blocking=False)
+    try:
+        data = {"pdf": (BytesIO(b"%PDF-1.4 stub"), "x.pdf")}
+        r = client.post("/bar-coords", data=data, headers=auth_headers(),
+                        content_type="multipart/form-data")
+        assert r.status_code == 503
+        assert r.json["code"] == "OMR_BUSY"
+    finally:
+        sidecar_app._omr_semaphore.release()
+
+
+def test_omr_slot_released_even_when_handler_errors(client):
+    """The handler hits the AUDIVERIS_CMD=false stub and returns 422 — the
+    semaphore must release in the finally branch so subsequent requests
+    don't see a permanent 503."""
+    for _ in range(3):
+        r = client.post(
+            "/omr",
+            data={"pdf": (BytesIO(b"not a pdf"), "bad.pdf")},
+            headers=auth_headers(),
+            content_type="multipart/form-data",
+        )
+        assert r.status_code == 422, "slot leaked — three sequential calls should all reach Audiveris"
+        assert r.json["code"] == "OMR_FAILED"
+
+
+def test_omr_concurrency_env_var_raises_ceiling(monkeypatch):
+    """SIDECAR_OMR_CONCURRENCY=2 must allow two slots; the third acquisition
+    is non-blocking and returns False."""
+    monkeypatch.setenv("SIDECAR_OMR_CONCURRENCY", "2")
+    monkeypatch.setenv("SIDECAR_SECRET", SECRET)
+    monkeypatch.setenv("SIDECAR_ALLOW_NO_SECRET", "1")
+    monkeypatch.setenv("AUDIVERIS_CMD", "false")
+    import importlib
+    import app as sidecar_app
+    importlib.reload(sidecar_app)
+
+    assert sidecar_app.OMR_CONCURRENCY == 2
+    assert sidecar_app._omr_semaphore.acquire(blocking=False)
+    assert sidecar_app._omr_semaphore.acquire(blocking=False)
+    assert not sidecar_app._omr_semaphore.acquire(blocking=False)
+    sidecar_app._omr_semaphore.release()
+    sidecar_app._omr_semaphore.release()
+
+
+def test_omr_concurrency_env_var_zero_aborts_startup(monkeypatch):
+    """SIDECAR_OMR_CONCURRENCY=0 is rejected at import time (no slot would
+    ever be available, so every request would 503 forever)."""
+    monkeypatch.setenv("SIDECAR_OMR_CONCURRENCY", "0")
+    monkeypatch.setenv("SIDECAR_SECRET", SECRET)
+    monkeypatch.setenv("SIDECAR_ALLOW_NO_SECRET", "1")
+    import importlib
+    import app as sidecar_app
+    with pytest.raises(SystemExit):
+        importlib.reload(sidecar_app)
 
 
 # ---------------------------------------------------------------------------

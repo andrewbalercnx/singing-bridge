@@ -9,7 +9,12 @@ Invariants: Every non-/healthz endpoint requires Authorization: Bearer <SIDECAR_
             SIDECAR_SECRET must be set at startup; missing → process exits.
             Upload size is capped at MAX_UPLOAD_BYTES (env: SIDECAR_MAX_UPLOAD_BYTES) before processing.
             All temp files are cleaned up even on error.
-Last updated: Sprint 27 (2026-05-20) -- SIDECAR_MAX_UPLOAD_BYTES env var; dynamic error message
+            Audiveris-using endpoints (/omr, /bar-coords) share a process-wide
+            BoundedSemaphore (env: SIDECAR_OMR_CONCURRENCY, default 1). When
+            saturated they return 503/OMR_BUSY so the server can surface the
+            "Sheet music tools unavailable" banner instead of queuing requests
+            that would exhaust JVM heap.
+Last updated: Sprint 27 (2026-05-21) -- SIDECAR_OMR_CONCURRENCY semaphore on /omr + /bar-coords
 """
 from __future__ import annotations
 
@@ -20,6 +25,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import zipfile
 from functools import wraps
 from pathlib import Path
@@ -70,6 +76,21 @@ TEMPO_PCT_MAX = 300
 TRANSPOSE_MIN = -12
 TRANSPOSE_MAX = 12
 
+# Audiveris is JVM-bound with a ~500MB resident heap and runs CPU-hot for
+# seconds-to-minutes per PDF. One in-flight job per process is the safe
+# default for the prod Container App; operators with more headroom can
+# raise SIDECAR_OMR_CONCURRENCY. The semaphore is process-local — if you
+# run multiple gunicorn workers the effective ceiling is N_workers × this.
+_raw_omr_concurrency = os.environ.get("SIDECAR_OMR_CONCURRENCY", "1")
+try:
+    OMR_CONCURRENCY = int(_raw_omr_concurrency)
+    if OMR_CONCURRENCY < 1:
+        raise ValueError("must be >= 1")
+except (ValueError, TypeError) as _exc:
+    print(f"FATAL: SIDECAR_OMR_CONCURRENCY={_raw_omr_concurrency!r} is invalid: {_exc}", file=sys.stderr)
+    sys.exit(1)
+_omr_semaphore = threading.BoundedSemaphore(OMR_CONCURRENCY)
+
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
 
@@ -93,6 +114,29 @@ def require_auth(f):
         if not _secret or not auth.startswith("Bearer ") or auth[7:] != _secret:
             return error_resp("UNAUTHORIZED", "Invalid or missing bearer token", 401)
         return f(*args, **kwargs)
+    return decorated
+
+
+def require_omr_slot(f):
+    """Acquire a slot in _omr_semaphore for the duration of the request.
+
+    Returns 503/OMR_BUSY immediately when saturated rather than queuing —
+    the server maps 503 to the user-visible "Sheet music tools unavailable"
+    banner, which is the right UX cue for retry-shortly. Always release in
+    a finally block so an exception in the handler doesn't leak the slot.
+    """
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if not _omr_semaphore.acquire(blocking=False):
+            return error_resp(
+                "OMR_BUSY",
+                "OMR is currently busy. Please wait for the in-progress job to finish, then try again.",
+                503,
+            )
+        try:
+            return f(*args, **kwargs)
+        finally:
+            _omr_semaphore.release()
     return decorated
 
 
@@ -172,6 +216,7 @@ def healthz():
 
 @app.route("/omr", methods=["POST"])
 @require_auth
+@require_omr_slot
 def omr():
     pdf_bytes, err = _require_file("pdf")
     if err:
@@ -427,6 +472,7 @@ def bar_timings():
 
 @app.route("/bar-coords", methods=["POST"])
 @require_auth
+@require_omr_slot
 def bar_coords():
     pdf_bytes, err = _require_file("pdf")
     if err:

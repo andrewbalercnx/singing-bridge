@@ -61,7 +61,7 @@ pub fn home_redirect() -> Response {
     resp
 }
 
-fn html_escape_attr(s: &str) -> String {
+pub(crate) fn html_escape_attr(s: &str) -> String {
     s.chars().fold(String::with_capacity(s.len()), |mut out, c| {
         match c {
             '&'  => out.push_str("&amp;"),

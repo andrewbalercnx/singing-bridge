@@ -769,3 +769,92 @@ pub async fn recv_json(ws: &mut Ws) -> serde_json::Value {
     }
     panic!("recv_json: no content");
 }
+
+// ---------------------------------------------------------------------------
+// Student fixture helpers
+// ---------------------------------------------------------------------------
+
+use singing_bridge_server::auth::student::{
+    issue_student_session_cookie, StudentAccountId, STUDENT_SESSION_TTL_SECS,
+};
+
+/// Direct-DB student account creation. Returns the StudentAccountId.
+pub async fn create_student_account(app: &TestApp, email: &str, display_name: &str) -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let (id,): (i64,) = sqlx::query_as(
+        "INSERT INTO student_accounts (email, display_name, created_at) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(email)
+    .bind(display_name)
+    .bind(now)
+    .fetch_one(&app.state.db)
+    .await
+    .expect("insert student account");
+    id
+}
+
+/// Direct-DB teacher_students relationship creation.
+pub async fn create_teacher_student_relationship(app: &TestApp, teacher_id: i64, student_id: i64) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    sqlx::query(
+        "INSERT INTO teacher_students (teacher_id, student_id, invited_at, status)
+         VALUES ($1, $2, $3, 'active') ON CONFLICT DO NOTHING",
+    )
+    .bind(teacher_id)
+    .bind(student_id)
+    .bind(now)
+    .execute(&app.state.db)
+    .await
+    .expect("insert teacher_students");
+}
+
+/// Issue a real student session cookie via the auth module. Returns the raw cookie value.
+pub async fn issue_student_session(app: &TestApp, student_id: i64) -> String {
+    issue_student_session_cookie(
+        &app.state.db,
+        StudentAccountId(student_id),
+        STUDENT_SESSION_TTL_SECS,
+    )
+    .await
+    .expect("issue student session")
+}
+
+/// Issue a direct student invitation token (bypasses email). Returns the raw token.
+pub async fn issue_student_invite(app: &TestApp, teacher_id: i64, email: &str) -> String {
+    use singing_bridge_server::auth::student_invite::issue_invite;
+    let issued = issue_invite(&app.state.db, teacher_id, email, 72 * 3600)
+        .await
+        .expect("issue student invite");
+    issued.raw_token
+}
+
+/// Open a WS connection with a student session cookie.
+pub async fn open_ws_as_student(
+    app: &TestApp,
+    teacher_cookie: Option<&str>,
+    student_cookie: &str,
+) -> Ws {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let url = format!("ws://{}/ws", app.addr);
+    let mut req = url.into_client_request().unwrap();
+    req.headers_mut().insert(
+        reqwest::header::ORIGIN,
+        app.base_url.origin().ascii_serialization().parse().unwrap(),
+    );
+    let mut cookie_parts = vec![format!("sb_student_session={student_cookie}")];
+    if let Some(tc) = teacher_cookie {
+        cookie_parts.push(format!("sb_session={tc}"));
+    }
+    req.headers_mut().insert(
+        reqwest::header::COOKIE,
+        cookie_parts.join("; ").parse().unwrap(),
+    );
+    let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    ws
+}

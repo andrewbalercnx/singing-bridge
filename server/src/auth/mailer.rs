@@ -1,13 +1,14 @@
 // File: server/src/auth/mailer.rs
 // Purpose: Mailer trait + dev-mode file sink + Azure Communication Services mailer.
 // Role: Decouples /signup from any particular delivery channel.
-// Exports: Mailer, DevMailer, AcsMailer, MailerError
+// Exports: Mailer, DevMailer, AcsMailer, MailerError, MAIL_SUBJECT_STUDENT_INVITE
 // Depends: async-trait, reqwest, serde_json, sha2, hex, hmac, base64, url
 // Invariants: dev sink files are 0600, directory 0700. Raw tokens appear in
 //             the file content but are bounded by the TTL + single-use consume.
 //             AcsMailer derives HMAC-SHA256 request signature per ACS docs;
-//             connection string is never logged.
-// Last updated: Sprint 8 (2026-04-20) -- replace CF Worker mailer with AcsMailer
+//             connection string is never logged. send_student_invite logs the
+//             recipient email only — the raw claim URL is not logged.
+// Last updated: Sprint 32a (2026-05-21) -- send_student_invite method; send_student_login deferred to 32B
 
 use std::path::{Path, PathBuf};
 
@@ -38,6 +39,9 @@ pub trait Mailer: Send + Sync + 'static {
     async fn send_magic_link(&self, to: &str, url: &Url) -> Result<(), MailerError>;
     async fn send_recording_link(&self, to: &str, url: &Url) -> Result<(), MailerError>;
     async fn send_token_disabled_notification(&self, to: &str, url: &Url) -> Result<(), MailerError>;
+    /// Send a student invitation email. `url` is the claim URL; the raw token
+    /// is embedded in the URL path and must not be separately logged.
+    async fn send_student_invite(&self, to: &str, url: &Url) -> Result<(), MailerError>;
 }
 
 // ---------------------------------------------------------------------------
@@ -83,6 +87,12 @@ impl Mailer for DevMailer {
     async fn send_token_disabled_notification(&self, to: &str, url: &Url) -> Result<(), MailerError> {
         self.write_entry(to, "token_disabled", url).await
     }
+
+    async fn send_student_invite(&self, to: &str, url: &Url) -> Result<(), MailerError> {
+        // Log the recipient email only — raw claim URL written to file but not to tracing.
+        tracing::info!(%to, kind = "student_invite", "dev mail");
+        self.write_entry(to, "student_invite", url).await
+    }
 }
 
 impl DevMailer {
@@ -123,6 +133,7 @@ impl DevMailer {
 const MAIL_SUBJECT_MAGIC: &str = "Your singing-bridge sign-in link";
 const MAIL_SUBJECT_RECORDING: &str = "Your singing lesson recording";
 const MAIL_SUBJECT_TOKEN_DISABLED: &str = "Recording access link disabled";
+pub const MAIL_SUBJECT_STUDENT_INVITE: &str = "You've been invited to a singing lesson";
 
 const MAIL_FROM: &str = "noreply@rcnx.io";
 const MAIL_FROM_NAME: &str = "singing-bridge";
@@ -256,6 +267,13 @@ impl Mailer for AcsMailer {
             "Hello,\n\nAccess to the following recording link has been disabled by your teacher:\n\n{url}\n"
         );
         self.send(to, MAIL_SUBJECT_TOKEN_DISABLED, &body).await
+    }
+
+    async fn send_student_invite(&self, to: &str, url: &Url) -> Result<(), MailerError> {
+        let body = format!(
+            "Hello,\n\nYou've been invited to join a singing lesson on singing-bridge. Click the link below to accept the invitation and set up your account:\n\n{url}\n\nThis link expires in 72 hours and can only be used once.\n"
+        );
+        self.send(to, MAIL_SUBJECT_STUDENT_INVITE, &body).await
     }
 }
 

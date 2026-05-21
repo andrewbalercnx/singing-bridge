@@ -93,9 +93,22 @@ sequenceDiagram
 - **Rooms are never eagerly dropped.** `LOBBY_CAP_PER_ROOM` and an
   atomic `active_rooms` counter bound the working set; atomic
   fetch-add with rollback keeps the cap under concurrent inserts.
-- **No durable student state.** Students are stateless per visit
-  (email is a per-session lobby label only). Only teacher
-  accounts + sessions + pending magic links are persisted.
+- **Authenticated student identity (Sprint 32A).** At WS upgrade,
+  `resolve_student_from_cookie` resolves the `sb_student_session`
+  cookie to a `StudentAccountId`. On `LobbyJoin`, `active_teacher_student`
+  checks `teacher_students.status = 'active'` for the slug's teacher_id
+  (looked up from `teachers.slug`, never from the teacher cookie). If active,
+  `student_display_name` and `student_email` are fetched before the room
+  write lock; the DB email overrides the client-supplied email (identity
+  pinning). Unauthenticated or revoked students take the guest path: no
+  `student_account_id` in the lobby entry.
+  `LobbyEntryView` carries optional `student_account_id`, `display_name`,
+  `prior_session_count` fields — omitted (`skip_serializing_if`) for
+  guests to preserve backward compatibility.
+- **No durable student state (guests).** Guest students (unauthenticated)
+  are stateless per visit — email is a per-session lobby label only.
+  Authenticated students have persistent `student_accounts` + `student_sessions`
+  rows (Sprint 32A+).
 - **Session log is append-only, no raw PII.** `open_row` at admit,
   `record_peak` (5-second metrics ticks), `close_row` at disconnect.
   Student email stored as `sha256(lower(email) || pepper)` only.

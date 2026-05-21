@@ -3,11 +3,12 @@
 //          a `TeacherId`, plus re-exports of the auth submodules.
 // Role: One module gate for auth-adjacent helpers.
 // Exports: SessionCookie, resolve_teacher_from_cookie, issue_session_cookie,
-//          SESSION_COOKIE_NAME, magic_link, slug, mailer, rate_limit, secret, password
+//          SESSION_COOKIE_NAME, magic_link, slug, mailer, rate_limit, secret, password,
+//          student, student_invite
 // Depends: sqlx, axum, cookie, sha2
 // Invariants: raw cookie never stored; sessions.expires_at > now is always
 //             checked before trusting the cookie.
-// Last updated: Sprint 10 (2026-04-21) -- password module
+// Last updated: Sprint 32a (2026-05-21) -- student and student_invite modules
 
 pub mod magic_link;
 pub mod mailer;
@@ -15,6 +16,8 @@ pub mod password;
 pub mod rate_limit;
 pub mod secret;
 pub mod slug;
+pub mod student;
+pub mod student_invite;
 
 use axum::http::HeaderMap;
 use rand::RngCore;

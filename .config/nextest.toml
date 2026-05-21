@@ -35,6 +35,14 @@ filter = 'binary(http_signup)'
 priority = 90
 
 [[profile.ci.overrides]]
+filter = 'binary(http_student_invite)'
+priority = 85
+
+[[profile.ci.overrides]]
+filter = 'binary(ws_student_auth)'
+priority = 82
+
+[[profile.ci.overrides]]
 filter = 'binary(cleanup)'
 priority = 80
 

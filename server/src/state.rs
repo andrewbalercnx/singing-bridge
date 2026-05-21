@@ -10,7 +10,7 @@
 //             AppState::room / ::room_or_insert (no direct DashMap access
 //             from async fns). BLOCK_LIST_CAP enforced on every block insert;
 //             oldest entry evicted when cap is reached (FIFO).
-// Last updated: Sprint 26 (2026-05-15) -- AccompanimentSnapshot gains respect_repeats field
+// Last updated: Sprint 32a (2026-05-21) -- LobbyEntry gains optional student identity fields
 
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
@@ -36,6 +36,7 @@ use crate::error::{AppError, Result};
 use crate::ws::protocol::{AcousticProfile, EntryId, LobbyEntryView, PumpDirective, Tier};
 use crate::ws::rate_limit::WsJoinBucket;
 use crate::auth::magic_link::TeacherId;
+use crate::auth::student::StudentAccountId;
 use crate::ws::session_history::{SessionEventId, StudentId};
 use crate::ws::session_log::SessionLogId;
 
@@ -95,6 +96,10 @@ pub struct LobbyEntry {
     pub joined_at_unix: i64,
     pub conn: ClientHandle,
     pub acoustic_profile: AcousticProfile,
+    /// Authenticated student identity — None for guest (unauthenticated) students.
+    pub student_account_id: Option<StudentAccountId>,
+    pub display_name: Option<String>,
+    pub prior_session_count: Option<u32>,
 }
 
 impl LobbyEntry {
@@ -108,6 +113,9 @@ impl LobbyEntry {
             tier_reason: self.tier_reason.clone(),
             joined_at_unix: self.joined_at_unix,
             acoustic_profile: self.acoustic_profile,
+            student_account_id: self.student_account_id.map(|s| s.0),
+            display_name: self.display_name.clone(),
+            prior_session_count: self.prior_session_count,
         }
     }
 }

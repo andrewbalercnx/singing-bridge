@@ -11,7 +11,7 @@
 //             LobbyReject.block_ttl_secs is clamped [0, 86400] server-side.
 //             Chat.text validated: non-empty, ≤ MAX_CHAT_BYTES then ≤ MAX_CHAT_CHARS.
 //             AccompanimentPlay/Pause/Stop are teacher-only; student receives Forbidden.
-// Last updated: Sprint 26 (2026-05-15) -- AccompanimentState gains respect_repeats: Option<bool>
+// Last updated: Sprint 32a (2026-05-21) -- LobbyEntryView gains optional student identity fields
 
 use std::borrow::Cow;
 
@@ -120,6 +120,14 @@ pub struct LobbyEntryView {
     pub joined_at_unix: i64,
     #[serde(default)]
     pub acoustic_profile: AcousticProfile,
+    /// Authenticated student identity fields — absent from JSON when None.
+    /// Guest lobby entries are serialisation-identical to pre-sprint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub student_account_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prior_session_count: Option<u32>,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

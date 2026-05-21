@@ -9,7 +9,7 @@
 //             Role is decided on the first LobbyJoin/LobbyWatch and immutable
 //             thereafter. SessionMetrics rate-limited to 1 frame per 5 s.
 //             loss_bp clamped to [0, 10000] before persist (100% = 10000 bp).
-// Last updated: Sprint 20 (2026-04-25) -- SetAcousticProfile/ChattingMode dispatch; acoustic_profile in LobbyJoin
+// Last updated: Sprint 32a (2026-05-21) -- resolve student cookie at upgrade; authenticated student in handle_lobby_join
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
@@ -39,6 +39,8 @@ use futures_util::sink::SinkExt;
 use tokio::sync::mpsc;
 
 use crate::auth::{magic_link::TeacherId, resolve_teacher_from_cookie};
+use crate::auth::student::{active_teacher_student, prior_session_count, resolve_student_from_cookie,
+    student_display_name, student_email, StudentAccountId};
 use crate::config::Config;
 use crate::state::{AppState, ConnectionId, RemovalKind, SlugKey};
 use crate::ws::connection::ConnContext;
@@ -100,10 +102,11 @@ pub async fn ws_upgrade(
 
     let peer_ip = resolve_peer_ip(&state.config, &headers, addr);
     let candidate_teacher = resolve_teacher_from_cookie(&state.db, &headers).await;
+    let candidate_student = resolve_student_from_cookie(&state.db, &headers).await;
     let state_for_conn = Arc::clone(&state);
 
     ws.on_upgrade(move |sock| async move {
-        run(sock, state_for_conn, candidate_teacher, peer_ip).await;
+        run(sock, state_for_conn, candidate_teacher, candidate_student, peer_ip).await;
     })
 }
 
@@ -111,6 +114,7 @@ async fn run(
     sock: WebSocket,
     state: Arc<AppState>,
     candidate_teacher: Option<TeacherId>,
+    candidate_student: Option<StudentAccountId>,
     peer_ip: IpAddr,
 ) {
     let (mut ws_tx, mut ws_rx) = sock.split();
@@ -145,6 +149,7 @@ async fn run(
     let mut ctx = ConnContext {
         id: conn_id,
         candidate_teacher_id: candidate_teacher,
+        candidate_student_id: candidate_student,
         slug: None,
         role: None,
         tx,
@@ -340,14 +345,48 @@ async fn handle_lobby_join(
     let Some(key) = parse_slug_or_err(ctx, &slug).await else {
         return true;
     };
-    if !slug_exists(state, &key).await {
+
+    // Resolve teacher_id from slug — authoritative source for active_teacher_student check.
+    let teacher_id: Option<TeacherId> = sqlx::query_as::<_, (TeacherId,)>(
+        "SELECT id FROM teachers WHERE slug = $1",
+    )
+    .bind(key.as_str())
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten()
+    .map(|(tid,)| tid);
+
+    let Some(teacher_id) = teacher_id else {
         send_error(ctx, ErrorCode::NotOwner, "no such room").await;
         return true;
-    }
+    };
+
     ctx.slug = Some(key.clone());
     ctx.role = Some(Role::Student);
+
+    // Resolve authenticated student identity before the room write lock.
+    let student_identity = if let Some(sid) = ctx.candidate_student_id {
+        match active_teacher_student(&state.db, teacher_id, sid).await {
+            Ok(true) => {
+                let display_name = student_display_name(&state.db, sid).await.ok().flatten();
+                let db_email = student_email(&state.db, sid).await.ok().flatten();
+                let prior_count = prior_session_count(&state.db, teacher_id, sid).await.unwrap_or(0);
+                Some(lobby::ResolvedStudentIdentity {
+                    student_account_id: sid,
+                    display_name,
+                    db_email,
+                    prior_session_count: prior_count,
+                })
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+
     let peer_ip = ctx.peer_ip;
-    lobby::join_lobby(state, ctx, &key, peer_ip, email, browser, device_class, tier, tier_reason, acoustic_profile).await
+    lobby::join_lobby(state, ctx, &key, peer_ip, email, browser, device_class, tier, tier_reason, acoustic_profile, student_identity).await
 }
 
 async fn handle_lobby_watch(ctx: &mut ConnContext, state: &Arc<AppState>, slug: String) -> bool {

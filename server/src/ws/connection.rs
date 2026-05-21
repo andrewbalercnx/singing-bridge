@@ -9,7 +9,10 @@
 //             pump's rx.recv() returns None and the task exits cleanly.
 //             `peer_ip` is resolved once at upgrade time and never changes.
 //             `last_metrics_at` gates the 5 s session-metrics rate limit.
-// Last updated: Sprint 9 (2026-04-19) -- entry_id for HeadphonesConfirmed lookup
+//             `candidate_student_id` is resolved at upgrade time; DB relationship
+//             check (active_teacher_student) happens in handle_lobby_join before
+//             the room write lock.
+// Last updated: Sprint 32a (2026-05-21) -- candidate_student_id for authenticated student path
 
 use std::net::IpAddr;
 
@@ -17,6 +20,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::auth::magic_link::TeacherId;
+use crate::auth::student::StudentAccountId;
 use crate::state::{ConnectionId, SlugKey};
 use crate::ws::protocol::{EntryId, PumpDirective, Role};
 
@@ -24,8 +28,11 @@ pub struct ConnContext {
     pub id: ConnectionId,
     /// Cookie-derived teacher identity, if any. Resolved to a concrete
     /// `Role` only after the first `LobbyWatch` / `LobbyJoin` and only if
-    /// the slug is owned by this teacher (R4 #46).
+    /// the slug is owned by this teacher.
     pub candidate_teacher_id: Option<TeacherId>,
+    /// Cookie-derived student identity, if any. Relationship validity
+    /// (active_teacher_student) is checked per-room in handle_lobby_join.
+    pub candidate_student_id: Option<StudentAccountId>,
     pub slug: Option<SlugKey>,
     pub role: Option<Role>,
     pub tx: mpsc::Sender<PumpDirective>,

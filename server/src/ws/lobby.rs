@@ -3,13 +3,16 @@
 //          RoomState under a single `write().await` scope; no `.await`
 //          inside the guard except collecting data.
 // Role: The admission workflow described in §4.7.
-// Exports: join_lobby, watch_lobby, admit, reject, confirm_headphones (deprecated backwards-compat)
-// Depends: tokio, state, protocol, session_log, session_history, auth::magic_link
+// Exports: join_lobby, watch_lobby, admit, reject, confirm_headphones (deprecated backwards-compat),
+//          ResolvedStudentIdentity
+// Depends: tokio, state, protocol, session_log, session_history, auth::magic_link, auth::student
 // Invariants: ≤ 1 teacher_conn, ≤ 1 active_session, LobbyEntry placement is
 //             XOR between lobby and active_session.
 //             Blocked IP → close 1008 "blocked". Plain reject → close 1000.
 //             Block-with-ttl → close 1008 "blocked".
-// Last updated: Sprint 20 (2026-04-25) -- acoustic_profile in join_lobby; confirm_headphones updated
+//             Student DB lookups (via ResolvedStudentIdentity) happen before the
+//             room write lock — no .await under the RwLock guard.
+// Last updated: Sprint 32a (2026-05-21) -- authenticated student identity in join_lobby
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -18,6 +21,7 @@ use std::time::Instant;
 use tokio::sync::mpsc;
 
 use crate::auth::magic_link::TeacherId;
+use crate::auth::student::StudentAccountId;
 use crate::state::{ActiveSession, AppState, ClientHandle, LobbyEntry, SlugKey};
 use crate::ws::connection::ConnContext;
 use crate::ws::protocol::{AcousticProfile, EntryId, ErrorCode, PumpDirective, Role, ServerMsg, Tier, MAX_TIER_REASON_CHARS};
@@ -118,6 +122,16 @@ mod block_tests {
     }
 }
 
+/// Resolved authenticated student identity — all DB lookups must complete
+/// before the room write lock is acquired (no .await under the guard).
+pub struct ResolvedStudentIdentity {
+    pub student_account_id: StudentAccountId,
+    pub display_name: Option<String>,
+    /// DB-sourced email that overrides the client-supplied LobbyJoin email.
+    pub db_email: Option<String>,
+    pub prior_session_count: u32,
+}
+
 async fn send(tx: &mpsc::Sender<PumpDirective>, msg: ServerMsg) {
     let _ = tx.send(PumpDirective::Send(msg)).await;
 }
@@ -142,7 +156,19 @@ pub async fn join_lobby(
     tier_reason: Option<String>,
     // acoustic_profile is advisory; teacher override via SetAcousticProfile is authoritative.
     acoustic_profile: Option<AcousticProfile>,
+    // Resolved before this call — all DB awaits must happen before the room write lock.
+    student_identity: Option<ResolvedStudentIdentity>,
 ) -> bool {
+    // Apply authenticated student identity: DB-sourced email overrides client-supplied.
+    let (email, student_account_id, display_name, prior_session_count) =
+        match student_identity {
+            Some(si) => {
+                let email = si.db_email.unwrap_or(email);
+                (email, Some(si.student_account_id), si.display_name, Some(si.prior_session_count))
+            }
+            None => (email, None, None, None),
+        };
+
     let room = match state.room_or_insert(slug.clone()) {
         Ok(r) => r,
         Err(_) => {
@@ -186,6 +212,9 @@ pub async fn join_lobby(
                 joined_at_unix: now_unix,
                 conn: client_handle,
                 acoustic_profile: resolved_profile,
+                student_account_id,
+                display_name,
+                prior_session_count,
             });
             let teacher_tx = rs.teacher_conn.as_ref().map(|c| c.tx.clone());
             let update = ServerMsg::LobbyState {

@@ -48,9 +48,21 @@ gets a browser client for parity. Rust lives exclusively on the server.
   stable room URL at `/teach/<slug>`. Slug is teacher-chosen at signup,
   validated against a reserved-word list, with an auto-generated
   fallback suggested on conflict. One room per teacher.
-- **Student**: stateless. No account, no student record, no persistent
-  state between visits. Email is a per-session lobby label only. This
-  deliberately sidesteps GDPR/retention for MVP.
+- **Student (guest path)**: stateless. No account, no student record, no
+  persistent state between visits. Email is a per-session lobby label only.
+  This deliberately sidesteps GDPR/retention for MVP.
+- **Student (authenticated path, Sprint 32A+)**: teacher-invited students
+  receive an emailed claim link. On claim they create a `student_accounts`
+  row (email + display_name) and receive a 30-day `sb_student_session`
+  cookie. On subsequent WS `LobbyJoin`, the server resolves the cookie to
+  a `StudentAccountId`, verifies an active `teacher_students` relationship
+  for the joining room's slug, and pins the lobby entry's email to the
+  DB-sourced value (identity pinning — client cannot spoof). Guest and
+  authenticated students are handled identically by the lobby/session
+  machinery; the teacher sees extra fields (`student_account_id`,
+  `display_name`, `prior_session_count`) in `LobbyEntryView` for
+  authenticated arrivals. These fields are omitted for guests for backward
+  compatibility.
 
 ### Lobby model
 

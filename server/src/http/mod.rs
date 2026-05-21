@@ -7,7 +7,7 @@
 //             Cache-Control: no-store. /healthz body is fixed JSON.
 //             /api/dev-blob/* is only compiled and mounted in debug builds + dev mode.
 //             /api/media/:token is public — the token itself is the auth.
-// Last updated: Sprint 27 (2026-05-20) -- DefaultBodyLimit::max on library asset upload
+// Last updated: Sprint 32a (2026-05-21) -- student_invite and teacher_invite routes
 
 pub mod dashboard;
 pub mod health;
@@ -21,8 +21,10 @@ pub mod recordings;
 pub mod security_headers;
 pub mod signup;
 pub mod static_assets;
+pub mod student_invite;
 pub mod synthetic_auth;
 pub mod teach;
+pub mod teacher_invite;
 pub mod turn;
 #[cfg(debug_assertions)]
 pub mod test_peer;
@@ -87,6 +89,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         // Student gate
         .route("/recording/:token", get(recording_gate::get_recording_page))
         .route("/recording/:token/verify", post(recording_gate::post_verify))
+        // Student invitation claim
+        .route("/student/invite/:token", get(student_invite::get_invite_claim_page))
+        .route("/student/invite", post(student_invite::post_invite_claim))
+        // Teacher invite send
+        .route("/teach/:slug/students/invite",
+            get(teacher_invite::get_invite_form).post(teacher_invite::post_teacher_invite))
         .merge(static_assets::routes(&state.config));
 
     // Dev-only blob serving (compile-time gated to debug builds).

@@ -20,7 +20,7 @@
 //             post_midi: part_indices length capped at 32.
 //             score_render_status lifecycle: pending → rendering → done | failed.
 //             recover_pending_score_renders re-queues stuck variants on startup.
-// Last updated: Sprint 26 (2026-05-18) -- MIDI upload derives MusicXML+parts in background; MIDI fallback in get_cached_musicxml
+// Last updated: Sprint 32a (2026-05-21) -- store_asset_blob detects oversized chunked bodies (413 not silent truncation)
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -250,20 +250,37 @@ fn detect_file_type(magic: &[u8; 12], declared_ct: Option<&str>) -> Result<FileK
 
 /// Store the upload body to the blob store. The 12 magic bytes are prepended back
 /// so the stored blob is byte-identical to the source.
+/// Returns (blob_key, body_exceeded_limit).
+/// When body_exceeded_limit is true, the stored blob is truncated at max_remaining+1 bytes.
+/// Caller must delete the blob and return 413.
 async fn store_asset_blob(
     blob: &dyn BlobStore,
     magic: [u8; 12],
     body_reader: impl AsyncRead + Send + Unpin + 'static,
     max_remaining: u64,
     ext: &str,
-) -> Result<String> {
+) -> Result<(String, bool)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
     use futures::StreamExt;
     use tokio_util::io::{ReaderStream, StreamReader};
+
+    let bytes_seen = Arc::new(AtomicU64::new(0));
+    let bytes_seen2 = Arc::clone(&bytes_seen);
+
+    // Read max_remaining + 1 bytes to detect oversized chunked bodies without buffering.
+    let probe = max_remaining + 1;
+    let rest = ReaderStream::new(tokio::io::AsyncReadExt::take(body_reader, probe))
+        .map(move |chunk| {
+            if let Ok(ref c) = chunk {
+                bytes_seen2.fetch_add(c.len() as u64, Ordering::Relaxed);
+            }
+            chunk
+        });
 
     let magic_stream = futures::stream::once(futures::future::ready(
         Ok::<Bytes, std::io::Error>(Bytes::from(magic.to_vec())),
     ));
-    let rest = ReaderStream::new(tokio::io::AsyncReadExt::take(body_reader, max_remaining));
     let full: Pin<Box<dyn AsyncRead + Send>> =
         Box::pin(StreamReader::new(magic_stream.chain(rest)));
 
@@ -271,7 +288,9 @@ async fn store_asset_blob(
     blob.put(&key, full)
         .await
         .map_err(|e| AppError::Internal(e.to_string().into()))?;
-    Ok(key)
+
+    let body_exceeded = bytes_seen.load(Ordering::Relaxed) > max_remaining;
+    Ok((key, body_exceeded))
 }
 
 /// Insert the accompaniment (and for WAV/MP3, the variant) row(s).
@@ -405,7 +424,8 @@ pub(crate) async fn post_asset(
     let kind = detect_file_type(&magic, declared_ct.as_deref())?;
 
     // Step 5: Store blob (magic bytes prepended back so stored file is byte-identical).
-    let blob_key = store_asset_blob(
+    // Detect oversized chunked bodies: store_asset_blob probes max_remaining+1 bytes.
+    let (blob_key, body_exceeded) = store_asset_blob(
         state.blob.as_ref(),
         magic,
         body_reader,
@@ -413,6 +433,10 @@ pub(crate) async fn post_asset(
         kind.ext(),
     )
     .await?;
+    if body_exceeded {
+        let _ = state.blob.delete(&blob_key).await;
+        return Err(AppError::PayloadTooLarge);
+    }
 
     // Step 6: Insert DB row(s); blob is deleted on failure (inside helper).
     let now = time::OffsetDateTime::now_utc().unix_timestamp();

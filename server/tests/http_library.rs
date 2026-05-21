@@ -3,7 +3,7 @@
 // Role: Verify asset CRUD, ownership isolation, token lifecycle, magic-byte rejection,
 //       upload cap enforcement (Content-Length and chunked transfer 413),
 //       and media endpoint semantics (404 on unknown/expired tokens, no oracle).
-// Last updated: Sprint 27 (2026-05-20) -- upload cap boundary tests (cap-1/cap/cap+1); chunked 413 test
+// Last updated: Sprint 32a (2026-05-21) -- fix wrong table name (accompaniment_assets→accompaniments); valid PDF magic in chunked test
 
 mod common;
 
@@ -1039,7 +1039,7 @@ async fn upload_content_length_over_limit_413() {
             .await
             .unwrap();
     let (asset_count,): (i64,) =
-        sqlx::query_as("SELECT COUNT(*) FROM accompaniment_assets WHERE teacher_id = $1")
+        sqlx::query_as("SELECT COUNT(*) FROM accompaniments WHERE teacher_id = $1")
             .bind(teacher_id)
             .fetch_one(&app.state.db)
             .await
@@ -1092,7 +1092,9 @@ async fn upload_chunked_over_limit_413() {
 
     // Send a streaming body without a Content-Length header (chunked transfer encoding).
     // Using wrap_stream forces reqwest to use chunked encoding instead of setting Content-Length.
-    let oversized: Vec<u8> = vec![0u8; tiny_cap as usize + 512];
+    // Must use valid PDF magic bytes (%PDF) so the handler reaches the size check.
+    let mut oversized: Vec<u8> = vec![0u8; tiny_cap as usize + 512];
+    oversized[0..4].copy_from_slice(&[0x25, 0x50, 0x44, 0x46]); // %PDF
     let stream = futures::stream::once(async move {
         Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from(oversized))
     });
@@ -1113,7 +1115,7 @@ async fn upload_chunked_over_limit_413() {
             .await
             .unwrap();
     let (asset_count,): (i64,) =
-        sqlx::query_as("SELECT COUNT(*) FROM accompaniment_assets WHERE teacher_id = $1")
+        sqlx::query_as("SELECT COUNT(*) FROM accompaniments WHERE teacher_id = $1")
             .bind(teacher_id)
             .fetch_one(&app.state.db)
             .await

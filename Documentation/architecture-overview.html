@@ -1,0 +1,1064 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Singing-Bridge — Architecture Overview</title>
+<link rel="stylesheet" href="doc-style.css">
+</head>
+<body>
+<div class="layout">
+
+<!-- ═══════════════════════════════════════════ SIDEBAR ═══════ -->
+<nav>
+  <div class="nav-title">singing-bridge</div>
+
+  <div class="section-head">Overview</div>
+  <a href="#product">Product context</a>
+  <a href="#topology">Deployment topology</a>
+  <a href="#components">Component map</a>
+
+  <div class="section-head">Architecture</div>
+  <a href="#decisions">Key decisions</a>
+  <a href="#server">Rust server</a>
+  <a href="#signalling">Signalling protocol</a>
+  <a href="#client">Browser client</a>
+  <a href="#sidecar">Python sidecar</a>
+  <a href="#database">Database</a>
+
+  <div class="section-head">Operations</div>
+  <a href="#security">Security model</a>
+  <a href="#scalability">Scalability</a>
+  <a href="#robustness">Robustness</a>
+  <a href="#cicd">CI/CD</a>
+  <a href="#dev">Development process</a>
+  <a href="#sprints">Sprint history</a>
+</nav>
+
+<!-- ═══════════════════════════════════════════ MAIN ═══════════ -->
+<main>
+
+<!-- ─── Hero ─── -->
+<div class="hero">
+  <div class="hero-eyebrow">Architecture Overview · Senior Engineer Reference</div>
+  <h1>Singing-Bridge</h1>
+  <p>A browser-based, WebRTC P2P platform for remote singing lessons — optimised for
+  audio fidelity over latency, with zero-friction student onboarding and teacher-controlled
+  session admission.</p>
+  <div class="hero-meta">
+    <span><span class="badge badge-blue">Rust</span> server binary</span>
+    <span><span class="badge badge-blue">Python</span> OMR sidecar</span>
+    <span><span class="badge badge-green">WebRTC P2P</span> transport (locked)</span>
+    <span><span class="badge badge-blue">PostgreSQL</span> persistence</span>
+    <span><span class="badge badge-blue">Azure Container Apps</span></span>
+    <span>Last updated: Sprint 30, May 2026</span>
+  </div>
+</div>
+
+
+<!-- ══════════════════════════════════════════════════════════════
+     PRODUCT CONTEXT
+═══════════════════════════════════════════════════════════════ -->
+<section id="product">
+<h2>Product context</h2>
+
+<p>Singing-bridge connects a voice teacher at a desktop browser to a student on any
+device — phone, tablet, or laptop — for a one-on-one lesson. The product is opinionated
+in ways that shape every technical decision:</p>
+
+<ul>
+  <li><strong>Fidelity over latency.</strong> The teacher demonstrates technique; the
+  student must hear breath, sibilants, vibrato, and harmonic partials intact. There is
+  no hard latency SLA. Conventional teleconferencing DSP (echo cancellation, noise
+  suppression, AGC) is categorically off.</li>
+  <li><strong>Zero student friction.</strong> A student follows an email link, types their
+  name, and joins. No account, no app, no device selection, no quality settings.</li>
+  <li><strong>Teacher control.</strong> Students queue in a lobby; the teacher manually
+  admits one at a time. No auto-promote, no concurrent sessions per teacher.</li>
+  <li><strong>Honesty on degradation.</strong> When a connection cannot sustain
+  acceptable audio fidelity the UI says so explicitly rather than silently degrading
+  below a usable floor.</li>
+</ul>
+
+<div class="callout ok">
+  <div class="callout-title">Binding constraint</div>
+  These product principles are recorded in
+  <code>knowledge/decisions/0001-mvp-architecture.md</code> and treated as binding.
+  Proposals that contradict them (e.g. adding SFU media routing, enabling browser AEC
+  by default, or removing manual admission) require a new ADR, not a sprint task.
+</div>
+</section>
+
+
+<!-- ══════════════════════════════════════════════════════════════
+     DEPLOYMENT TOPOLOGY
+═══════════════════════════════════════════════════════════════ -->
+<section id="topology">
+<h2>Deployment topology</h2>
+
+<div class="diagram">
+  singing.rcnx.io (Cloudflare DNS / TLS termination)
+          │
+          ├─── Static assets &amp; magic-link email relay (Cloudflare Worker)
+          │
+          ▼
+  Azure Container Apps  ──────────────────────────────────────────────────────┐
+  ┌─────────────────────────────────────────────────────────────────────────┐ │
+  │  Revision: singing-bridge-server (Rust binary)                          │ │
+  │  Container spec: 4 vCPU, 8 GiB                                          │ │
+  │  Replicas: 2–3 (scale-on-CPU)                                           │ │
+  │  Image: sbprodacr.azurecr.io/singing-bridge-server:&lt;SHA&gt;               │ │
+  │                                                                         │ │
+  │  Port 8080  ─── HTTP/WS ─── Cloudflare (TLS-terminated)               │ │
+  │  Migrations run at startup (SB_MIGRATE_URL env-gate)                   │ │
+  └─────────────────────────────────────────────────────────────────────────┘ │
+          │                       │                       │                    │
+          ▼                       ▼                       ▼                    │
+  Azure Database for    Azure Blob Storage        Python sidecar              │
+  PostgreSQL (TLS 1.2+) (recordings, WAV,         (OMR, MIDI, WAV            │
+  sbprod-postgres       score pages)              synthesis)                  │
+                                                                              │
+  coturn relay VM (static public IP — not routed through Cloudflare) ─────────┘
+  UDP TURN, HMAC-authenticated short-lived credentials</div>
+
+<h3>Why Azure + Cloudflare?</h3>
+<p>Cloudflare handles TLS termination, DDoS protection, CDN-caching of static assets,
+and the magic-link email relay worker. The Rust server sits behind Cloudflare for HTTP/WS
+but <em>cannot</em> route TURN traffic through Cloudflare — UDP TURN requires a static
+public IP at the coturn VM. TURN credentials are therefore issued by the Rust server
+(HMAC-signed, short-lived) and used directly against the coturn host.</p>
+
+<h3>Container image</h3>
+<p>A two-stage Dockerfile produces a minimal runtime image:</p>
+<ul>
+  <li><strong>Build stage</strong> — <code>debian:bookworm-slim</code> pulled from ACR
+  mirror (avoids Docker Hub rate-limits in CI), <code>rustup</code>, <code>cargo build --release</code>.</li>
+  <li><strong>Runtime stage</strong> — <code>distroless/cc-debian12</code>, non-root UID
+  65532, ~11 MB binary plus bundled web assets and migrations. No shell, no package
+  manager.</li>
+</ul>
+
+<div class="callout warn">
+  <div class="callout-title">Azure Files / SQLite history</div>
+  Early sprints used SQLite on Azure Files SMB. This caused deadlocks on deploy (SMB
+  advisory locking is unreliable). Workaround was <code>SB_DATA_DIR=/tmp</code>
+  (ephemeral, no persistence). PostgreSQL migration completed in Sprint 18–19; SQLite
+  support is removed. See <code>memory/project_azure_sqlite_issue.md</code>.
+</div>
+</section>
+
+
+<!-- ══════════════════════════════════════════════════════════════
+     COMPONENT MAP
+═══════════════════════════════════════════════════════════════ -->
+<section id="components">
+<h2>Component map</h2>
+
+<table>
+  <tr><th>Component</th><th>Language / runtime</th><th>Location</th><th>Responsibility</th></tr>
+  <tr><td>Signalling server</td><td>Rust / Tokio / Axum</td><td><code>server/src/</code></td><td>Identity, lobby, WS signalling, session telemetry, HTTP API</td></tr>
+  <tr><td>Browser client</td><td>Vanilla ES modules (no bundler)</td><td><code>web/</code></td><td>WebRTC P2P, UI, SDP munging, bandwidth adaptation, pitch engine</td></tr>
+  <tr><td>OMR sidecar</td><td>Python / FastAPI</td><td><code>spike/pdf_to_piano_audio/</code></td><td>Audiveris OMR, FluidSynth WAV synthesis, score rasterisation</td></tr>
+  <tr><td>Database</td><td>PostgreSQL</td><td>Azure managed</td><td>Teacher accounts, sessions, library assets, variants, recordings metadata</td></tr>
+  <tr><td>Blob store</td><td>Azure Blob Storage</td><td>Azure managed</td><td>Recordings (WebM), WAV files, PNG score pages</td></tr>
+  <tr><td>TURN relay</td><td>coturn</td><td>Azure VM (static IP)</td><td>ICE fallback for NAT-traversal-hostile networks</td></tr>
+  <tr><td>Email relay</td><td>Cloudflare Worker</td><td><code>infra/cloudflare/</code></td><td>Magic-link email delivery via Azure Communication Services</td></tr>
+  <tr><td>Infrastructure</td><td>Azure Bicep</td><td><code>infra/bicep/</code></td><td>Container App, ACR, Postgres, Blob Storage, network rules</td></tr>
+</table>
+
+<h3>Server module layout</h3>
+<table>
+  <tr><th>Module</th><th>Key contents</th></tr>
+  <tr><td><code>main.rs</code></td><td>Entry point: load config, run migrations, wire Axum router, spawn background tasks, bind TCP</td></tr>
+  <tr><td><code>ws/</code></td><td>WebSocket upgrade, per-connection pump tasks, <code>ClientMsg</code>/<code>ServerMsg</code> dispatch, room cap enforcement</td></tr>
+  <tr><td><code>http/</code></td><td>Teacher UI routes, library CRUD, recording upload/send, TURN credential endpoint</td></tr>
+  <tr><td><code>auth/</code></td><td>Argon2id password auth, magic-link issuance and consumption, session cookie management</td></tr>
+  <tr><td><code>state.rs</code></td><td><code>AppState</code> (Arc'd DashMap of rooms), <code>RoomState</code> (per-room RwLock), <code>ActiveSession</code></td></tr>
+  <tr><td><code>db.rs</code></td><td>SQLx pool initialisation, migration runner, all database queries</td></tr>
+  <tr><td><code>blob.rs</code></td><td><code>BlobStore</code> trait, Azure and dev-filesystem implementations</td></tr>
+  <tr><td><code>sidecar.rs</code></td><td>HTTP client for OMR sidecar: <code>/omr</code>, <code>/synthesise</code>, <code>/rasterise</code></td></tr>
+  <tr><td><code>cleanup.rs</code></td><td>Background sweepers: WS rate-limit expiry, OMR job GC, stuck score-render recovery</td></tr>
+  <tr><td><code>config.rs</code></td><td>~100 env-var settings with typed defaults (TTLs, caps, URLs, secrets)</td></tr>
+  <tr><td><code>error.rs</code></td><td>Unified error enum with <code>IntoResponse</code> — maps sidecar/DB/blob errors to HTTP status codes</td></tr>
+</table>
+</section>
+
+
+<!-- ══════════════════════════════════════════════════════════════
+     KEY DECISIONS
+═══════════════════════════════════════════════════════════════ -->
+<section id="decisions">
+<h2>Key architectural decisions</h2>
+
+<p>These decisions are binding. They are recorded in
+<code>knowledge/decisions/0001-mvp-architecture.md</code> and amendments require
+a new ADR. Sprints that touch these areas must read the ADR first.</p>
+
+<div class="decision">
+  <div class="decision-label">ADR-0001 § Audio codec</div>
+  <h4>Opus in music mode, all browser DSP disabled</h4>
+  <p>SDP is munged client-side (<code>web/assets/sdp.js</code>) to enforce:
+  <code>stereo=1; maxaveragebitrate=128000; useinbandfec=1; cbr=0; usedtx=0</code>.
+  <code>getUserMedia</code> constraints explicitly set
+  <code>echoCancellation: false</code>, <code>noiseSuppression: false</code>,
+  <code>autoGainControl: false</code>.</p>
+  <p class="rationale"><strong>Rationale:</strong> Voice-call codec profiles (comfort noise, DTX, AGC,
+  narrow-band AEC) destroy the harmonic content a singing teacher must hear. The tradeoff is
+  "tell students to wear headphones" rather than fighting DSP in software. iOS Safari forces
+  AEC at OS level regardless; this is accepted (see Sprint 20 iOS amendment).</p>
+</div>
+
+<div class="decision">
+  <div class="decision-label">ADR-0001 § Transport</div>
+  <h4>WebRTC P2P — locked. No SFU migration.</h4>
+  <p>Two-party sessions use a pure browser-to-browser RTCPeerConnection. The server is never
+  on the media path. coturn provides TURN relay as ICE fallback. An SFU (LiveKit, Daily,
+  Twilio etc.) is explicitly out of scope and locked in
+  <code>memory/project_webrtc_transport.md</code>.</p>
+  <p class="rationale"><strong>Rationale:</strong> SFU adds operational cost and complexity for a
+  strictly two-party product. P2P eliminates a media server as a latency and failure point.
+  The tradeoff is that sessions are capped at two participants by design.</p>
+</div>
+
+<div class="decision">
+  <div class="decision-label">ADR-0001 § Identity</div>
+  <h4>Teacher accounts; stateless students</h4>
+  <p>Teachers register with email + password (Argon2id). Students are identified by a
+  per-session email label only — no account, no password, no persistent record. Student
+  email is stored as <code>sha256(lower(email)&nbsp;||&nbsp;pepper)</code> in session logs;
+  the raw value is never persisted.</p>
+  <p class="rationale"><strong>Rationale:</strong> Student zero-friction is a hard product
+  constraint. Stateless students eliminate a GDPR consent and retention burden and make
+  the system much simpler — there is no student account lifecycle to manage.</p>
+</div>
+
+<div class="decision">
+  <div class="decision-label">ADR-0001 § Bandwidth degradation order</div>
+  <h4>Ordered priority shedding with hard audio floors</h4>
+  <p>When bandwidth is constrained, quality is shed in this order:</p>
+  <ol>
+    <li>Student→teacher video resolution/bitrate</li>
+    <li>Teacher→student video resolution/bitrate</li>
+    <li>Teacher→student audio (floor: <strong>48 kbps</strong>)</li>
+    <li>Student→teacher audio (floor: <strong>96 kbps</strong> — floor violation surfaces explicit failure UI)</li>
+  </ol>
+  <p class="rationale"><strong>Rationale:</strong> The teacher hearing the student is the core
+  diagnostic signal. Dropping below 96 kbps student→teacher audio means the lesson cannot
+  function; surfacing this explicitly is preferable to silent degradation.</p>
+</div>
+
+<div class="decision">
+  <div class="decision-label">ADR-0001 § Browser support</div>
+  <h4>Three-tier browser model</h4>
+  <table>
+    <tr><th>Tier</th><th>Browsers</th><th>Behaviour</th></tr>
+    <tr><td><span class="badge badge-green">Supported</span></td><td>Chrome/Edge (last 2), Firefox (last 2), Safari ≥16, iOS Safari, iOS Firefox/Chrome</td><td>Full feature set; iOS uses <code>IosForced</code> acoustic profile (OS-enforced AEC accepted)</td></tr>
+    <tr><td><span class="badge badge-orange">Degraded</span></td><td>Android Firefox</td><td>Warning shown; session proceeds</td></tr>
+    <tr><td><span class="badge badge-red">Unworkable</span></td><td>In-app WebViews (Facebook, Instagram, TikTok), pre-WebRTC browsers</td><td>Hard block with "open in browser" instruction</td></tr>
+  </table>
+</div>
+
+<div class="decision">
+  <div class="decision-label">ADR-0001 § Infrastructure</div>
+  <h4>Browser-only clients; no native app</h4>
+  <p>Both teacher and student use the browser. There is no native client, no Electron
+  wrapper, no app store submission. Web assets are served as static files from the Rust
+  binary; no CDN origin for HTML — Cloudflare caches aggressively.</p>
+  <p class="rationale"><strong>Rationale:</strong> Native distribution friction is incompatible
+  with zero-friction onboarding. Browser WebRTC is now mature enough for music-mode audio.
+  The tradeoff is inability to work around OS-level DSP on iOS.</p>
+</div>
+</section>
+
+
+<!-- ══════════════════════════════════════════════════════════════
+     RUST SERVER
+═══════════════════════════════════════════════════════════════ -->
+<section id="server">
+<h2>Rust server</h2>
+
+<h3>AppState</h3>
+<p>All handlers share a single <code>Arc&lt;AppState&gt;</code> injected via Axum extension.
+The key fields:</p>
+<pre><code><span class="kw">pub struct</span> <span class="ty">AppState</span> {
+    <span class="kw">pub</span> db:                   <span class="ty">PgPool</span>,               <span class="cm">// SQLx pool → PostgreSQL</span>
+    <span class="kw">pub</span> config:               <span class="ty">Config</span>,               <span class="cm">// ~100 env-var settings</span>
+    <span class="kw">pub</span> mailer:               Arc&lt;<span class="kw">dyn</span> <span class="ty">Mailer</span>&gt;,      <span class="cm">// Dev (file sink) | ACS</span>
+    <span class="kw">pub</span> blob:                 Arc&lt;<span class="kw">dyn</span> <span class="ty">BlobStore</span>&gt;,   <span class="cm">// Azure | local dev</span>
+    <span class="kw">pub</span> sidecar:              Arc&lt;<span class="ty">SidecarClient</span>&gt;,    <span class="cm">// OMR / WAV / rasterise</span>
+    <span class="kw">pub</span> media_tokens:         <span class="ty">MediaTokenStore</span>,      <span class="cm">// time-limited blob refs</span>
+    <span class="kw">pub</span> rooms:                DashMap&lt;...&gt;,          <span class="cm">// active rooms, shard-locked</span>
+    <span class="kw">pub</span> active_rooms:         <span class="ty">AtomicUsize</span>,          <span class="cm">// cap enforcement</span>
+    <span class="kw">pub</span> ws_join_rate_limits:  DashMap&lt;<span class="ty">IpAddr</span>, ...&gt;, <span class="cm">// per-IP WS throttle</span>
+    <span class="kw">pub</span> session_log_pepper:   <span class="ty">SecretString</span>,         <span class="cm">// email hashing</span>
+}</code></pre>
+
+<h3>RoomState</h3>
+<p>Each active room holds a <code>tokio::sync::RwLock&lt;RoomState&gt;</code>. The critical
+invariant is that <strong>no <code>.await</code> may be called while the lock is
+held</strong> — this is enforced by a workspace-level
+<code>clippy::await_holding_lock deny</code>. The pattern is: acquire, compute delta,
+drop guard, then <code>.await</code> sends.</p>
+
+<pre><code><span class="kw">pub struct</span> <span class="ty">RoomState</span> {
+    <span class="kw">pub</span> teacher_conn:      Option&lt;<span class="ty">ClientHandle</span>&gt;,    <span class="cm">// single connected teacher</span>
+    <span class="kw">pub</span> lobby:             Vec&lt;<span class="ty">LobbyEntry</span>&gt;,         <span class="cm">// waiting students</span>
+    <span class="kw">pub</span> active_session:    Option&lt;<span class="ty">ActiveSession</span>&gt;,   <span class="cm">// currently admitted student</span>
+    <span class="kw">pub</span> blocked:           Vec&lt;<span class="ty">BlockEntry</span>&gt;,         <span class="cm">// IP blocks (TTL, FIFO 256)</span>
+    <span class="kw">pub</span> recording_active:  <span class="ty">bool</span>,
+    <span class="kw">pub</span> consent_pending:   <span class="ty">bool</span>,
+}</code></pre>
+
+<h3>Room cap enforcement</h3>
+<p>Room creation uses a compare-and-swap on <code>active_rooms: AtomicUsize</code>.
+If the fetch-add would exceed <code>config.max_active_rooms</code>, the new room
+entry is discarded (not inserted into <code>rooms</code>) and the WebSocket is
+rejected with a capacity error. This prevents oversubscription under concurrent
+room-creation bursts without a global mutex.</p>
+
+<h3>Concurrency model</h3>
+<ul>
+  <li><strong>Per-connection pump task</strong> — each WebSocket connection has a
+  dedicated Tokio task that is the sole writer of that connection's socket. Outbound
+  messages are sent via an <code>mpsc</code> channel to the pump. This eliminates
+  send-side lock contention.</li>
+  <li><strong>DashMap for rooms</strong> — shard-based concurrent map; no global lock
+  on room lookup, insert, or remove.</li>
+  <li><strong>RwLock on RoomState</strong> — multiple readers (e.g. lobby-watch
+  polling) don't block each other; writes are infrequent (admit, signal relay, block).</li>
+  <li><strong>Atomic session metrics</strong> — <code>ActiveSession.peak_loss_bp</code>
+  and <code>peak_rtt_ms</code> are <code>AtomicU16</code> updated lock-free from
+  incoming <code>SessionMetrics</code> frames.</li>
+</ul>
+
+<h3>Background tasks (cleanup.rs)</h3>
+<ul>
+  <li><strong>WS join rate-limit sweeper</strong> — every 60 s, evicts expired IP
+  buckets from <code>ws_join_rate_limits</code>.</li>
+  <li><strong>OMR job GC</strong> — every 10 min, removes in-memory OMR job entries
+  older than 10 min (prevents unbounded growth if sidecar never responds).</li>
+  <li><strong>Score render recovery</strong> — on startup, re-queues library variants
+  stuck in <code>score_render_status = 'rendering'</code> (guards against crash-during-render
+  leaving variants permanently pending).</li>
+</ul>
+</section>
+
+
+<!-- ══════════════════════════════════════════════════════════════
+     SIGNALLING PROTOCOL
+═══════════════════════════════════════════════════════════════ -->
+<section id="signalling">
+<h2>Signalling protocol</h2>
+
+<p>Full specification: <code>knowledge/architecture/signalling.md</code>. This section
+summarises the essential design points for engineers modifying <code>server/src/ws/</code>
+or <code>web/assets/signalling.js</code>.</p>
+
+<h3>Message types</h3>
+<p>The protocol is a tagged-union JSON over a single persistent WebSocket connection per
+client. Both <code>ClientMsg</code> and <code>ServerMsg</code> carry a <code>type</code>
+discriminant. The envelope is framed as a JSON text frame (binary frames rejected).</p>
+
+<div class="col2">
+  <div class="card">
+    <h4>ClientMsg (client → server)</h4>
+    <ul>
+      <li><code>LobbyJoin</code> — student enters lobby with email label</li>
+      <li><code>LobbyWatch</code> — teacher subscribes to lobby state stream</li>
+      <li><code>LobbyAdmit</code> — teacher admits a specific lobby entry</li>
+      <li><code>LobbyKick</code> / <code>LobbyBlock</code> — eject / IP-block student</li>
+      <li><code>Signal</code> — SDP offer/answer or ICE candidate relay</li>
+      <li><code>SessionMetrics</code> — RTCP stats (loss_bp, rtt_ms)</li>
+      <li><code>Hangup</code> — explicit end-of-session</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h4>ServerMsg (server → client)</h4>
+    <ul>
+      <li><code>LobbyState</code> — full lobby snapshot (entries array)</li>
+      <li><code>LobbyDelta</code> — incremental join/leave/update</li>
+      <li><code>Admitted</code> — student → active session + ICE server list</li>
+      <li><code>PeerConnected</code> — teacher notified student is admitted</li>
+      <li><code>Signal</code> — relayed SDP/ICE from peer</li>
+      <li><code>SessionEnded</code> — session terminated (reason enum)</li>
+      <li><code>Error</code> — protocol violation or capacity error</li>
+    </ul>
+  </div>
+</div>
+
+<h3>Message flow — full session lifecycle</h3>
+<div class="diagram">
+Teacher WS                 Server                 Student WS
+─────────────────────────────────────────────────────────────
+GET /ws  ──────────────────────────────────────────────────▶ (WS upgrade)
+         ──── LobbyWatch ──────────────────▶
+         ◀─── LobbyState: [] ──────────────
+
+                                            ◀───── GET /ws
+                                            ◀───── LobbyJoin { email }
+         ◀─── LobbyDelta: { joined: S1 } ──
+         ◀─── LobbyState: [S1] ────────────
+
+──── LobbyAdmit { entry_id: S1.id } ────▶
+         ──── (verify slug ownership) ────▶
+         ─── store RoomState.active ───────
+         ◀─── (ok) ────────────────────────  ───── Admitted { ice_servers } ──▶
+── PeerConnected { from: Student } ─────◀
+
+         [now: both sides have ice_servers; server is out of media path]
+
+S1.pc = new RTCPeerConnection({ iceServers })
+offer = pc.createOffer()                    [sdp.js mugs Opus fmtp]
+                                            ──── Signal { sdp: offer } ──────▶
+         ──────────────────────────────────── Signal { sdp: offer } ─────────▶
+◀───── Signal { sdp: offer } ───────────────────────────────────────────────
+answer = pc.createAnswer()                  [teacher sdp.js mugs Opus fmtp]
+──── Signal { sdp: answer } ─────────────▶
+         ──── Signal { sdp: answer } ────────────────────────────────────────▶
+                                            ◀──── Signal { sdp: answer } ────
+
+         [ICE candidate exchange — bidirectional, server relays]
+
+         ══════════ DIRECT P2P MEDIA STREAM ══════════ (server off media path)
+
+                                            ──── SessionMetrics { 850, 45 } ▶
+         ──── update peak_loss_bp ──────────
+                                            (rate-limited: 1/5 s)
+
+──── Hangup ──────────────────────────────▶
+         ──── persist session_log ──────────────────────────────────────────
+         ─────────────────────────────────── SessionEnded { reason: hangup } ▶</div>
+
+<h3>Protocol invariants</h3>
+<ul>
+  <li><strong>Single WebSocket per client</strong> — lobby and session messages
+  multiplex on the same connection. Second connection from same teacher evicts the first.</li>
+  <li><strong>Signal payload ≤ 16 KiB</strong> — enforced server-side; oversized frames
+  → <code>Error { SignalPayloadTooLarge }</code>.</li>
+  <li><strong>Role resolution on first message</strong> — teacher role is validated
+  against cookie + slug ownership. No cross-room escalation is possible.</li>
+  <li><strong>Rooms not eagerly dropped</strong> — <code>RoomState</code> persists in
+  <code>DashMap</code> for the lesson duration; dropped only when both teacher and student
+  disconnect and <code>active_session</code> is None.</li>
+  <li><strong>PumpDirective::Close carries close code</strong> — the per-connection
+  pump task handles the close handshake. Every close path (auth failure, capacity, kick,
+  hangup, server shutdown) routes through this single writer.</li>
+</ul>
+
+<h3>SDP munging</h3>
+<p><code>web/assets/sdp.js</code> transforms the browser-generated SDP offer/answer to
+enforce Opus music mode. The transform is:</p>
+<ul>
+  <li>Pure function — takes SDP string, returns SDP string</li>
+  <li>Idempotent — applying twice produces identical output</li>
+  <li>Upserts the <code>fmtp:111</code> line; preserves all non-Opus sections
+  byte-identical</li>
+  <li>Runs on <em>both sides</em> of the connection independently — no coordination
+  required</li>
+</ul>
+</section>
+
+
+<!-- ══════════════════════════════════════════════════════════════
+     BROWSER CLIENT
+═══════════════════════════════════════════════════════════════ -->
+<section id="client">
+<h2>Browser client</h2>
+
+<p>The client is vanilla ES modules served as static files — no bundler, no framework,
+no build step. All assets live in <code>web/assets/</code>. The teacher UI is
+desktop-only; the student UI is responsive (<code>≤600px</code> breakpoint), targeting
+phone-in-hand use.</p>
+
+<h3>Module responsibilities</h3>
+<table>
+  <tr><th>Module</th><th>Responsibility</th></tr>
+  <tr><td><code>signalling.js</code></td><td>WebSocket + RTCPeerConnection lifecycle; <code>connectTeacher()</code> / <code>connectStudent()</code> entry points</td></tr>
+  <tr><td><code>sdp.js</code></td><td>Idempotent Opus music-mode SDP transform (pure, no side effects)</td></tr>
+  <tr><td><code>session-core.js</code></td><td>RTCP polling loop (every 5 s), bandwidth adaptation state machine, reconnect watcher, quality meter</td></tr>
+  <tr><td><code>session-ui.js</code></td><td>Video tile rendering, control binding (mute, video-off, end-call)</td></tr>
+  <tr><td><code>audio.js</code></td><td><code>getUserMedia</code> wrapper with dual-track parallel paths; remote track attachment</td></tr>
+  <tr><td><code>video.js</code></td><td>Video constraint negotiation; bitrate/resolution tracking</td></tr>
+  <tr><td><code>adapt.js</code></td><td>Bitrate adaptation state machine (mostly superseded by session-core)</td></tr>
+  <tr><td><code>browser.js</code></td><td>Browser detection → <code>Supported</code> / <code>Degraded</code> / <code>Unworkable</code> tier + acoustic profile</td></tr>
+  <tr><td><code>reconnect.js</code></td><td>Transient disconnect detection + ICE restart trigger</td></tr>
+  <tr><td><code>vad.js</code></td><td>Voice activity detection; toggles AEC parallel track for chat mode</td></tr>
+  <tr><td><code>pitch-engine.js</code></td><td>AudioWorklet AnalyserNode → pitch detection → data channel to teacher</td></tr>
+  <tr><td><code>accompaniment-drawer.js</code></td><td>Sidecar WAV playback + score page following + tempo/transpose UI</td></tr>
+  <tr><td><code>recorder.js</code></td><td>MediaRecorder wrapper; chunked upload to <code>POST /api/recordings/upload</code></td></tr>
+  <tr><td><code>score-view.js</code></td><td>MusicXML → SVG rendering via sidecar rasterise endpoint</td></tr>
+  <tr><td><code>quality.js</code></td><td>Connection quality badge from RTCStatsReport (loss %, RTT, bandwidth)</td></tr>
+</table>
+
+<h3>Audio track architecture (Sprint 29)</h3>
+<p>Students have two capture paths, switched without renegotiation:</p>
+<ul>
+  <li><strong><code>localAudioTrack</code></strong> — DSP all-off (music mode); used
+  when student wears headphones. Track is transmitted by default.</li>
+  <li><strong><code>localAudioTrackAec</code></strong> — browser AEC enabled; swapped in
+  if the student refuses headphones and acoustic feedback appears. Swapped via
+  <code>RTCRtpSender.replaceTrack()</code> — no renegotiation needed.</li>
+</ul>
+
+<h3>Mute / video-off without renegotiation</h3>
+<p>Mute and camera-off are implemented via <code>track.enabled = false</code>, not
+<code>removeTrack</code> / <code>addTrack</code>. This avoids a renegotiation round-trip
+(which would require a new offer/answer exchange and can cause media glitches). The RTP
+stream continues; the remote side sees silence or a black frame.</p>
+
+<h3>Bandwidth adaptation loop</h3>
+<p>Every 5 seconds, <code>session-core.js</code> polls <code>pc.getStats()</code>:</p>
+<ol>
+  <li>Extract one-way latency estimate, packet loss %, available bandwidth</li>
+  <li>Compare against thresholds; if above, advance the degradation ladder</li>
+  <li>Use <code>RTCRtpSender.setParameters()</code> to adjust
+  <code>maxBitrate</code> on video encodings</li>
+  <li>Surface explicit "connection cannot support lesson" banner if student→teacher
+  audio would need to drop below 96 kbps floor</li>
+  <li>Send <code>SessionMetrics { loss_bp, rtt_ms }</code> to server (rate-limited)</li>
+</ol>
+
+<h3>Security invariants</h3>
+<ul>
+  <li><strong>No <code>innerHTML</code> for student-supplied strings</strong> — all
+  dynamic user content via <code>textContent</code> (prevents stored XSS)</li>
+  <li><strong>No <code>eval</code></strong> — no dynamic code execution paths</li>
+  <li><strong>CSP headers</strong> set server-side (script-src 'self'; no inline)</li>
+</ul>
+</section>
+
+
+<!-- ══════════════════════════════════════════════════════════════
+     PYTHON SIDECAR
+═══════════════════════════════════════════════════════════════ -->
+<section id="sidecar">
+<h2>Python sidecar (OMR &amp; audio synthesis)</h2>
+
+<p>CPU-intensive media operations are offloaded to a FastAPI service in
+<code>spike/pdf_to_piano_audio/</code>. The Rust server calls it over HTTP with
+Bearer-token auth. The sidecar runs in a separate Docker container.</p>
+
+<h3>Endpoints</h3>
+<table>
+  <tr><th>Endpoint</th><th>Tool</th><th>Input</th><th>Output</th></tr>
+  <tr><td><code>POST /omr</code></td><td>Audiveris</td><td>PDF bytes</td><td>MusicXML, parts list, bar coordinates JSON</td></tr>
+  <tr><td><code>POST /synthesise</code></td><td>FluidSynth</td><td>MIDI + tempo%, transpose, repeats flag</td><td>WAV blob</td></tr>
+  <tr><td><code>POST /rasterise</code></td><td>Audiveris / Cairo</td><td>MusicXML</td><td>PNG pages + bar coordinates per page</td></tr>
+</table>
+
+<h3>Data flow — accompaniment creation</h3>
+<div class="diagram">
+Teacher uploads PDF
+        │
+        ▼
+POST /teach/:slug/library/assets  ──▶  blob store (raw PDF)
+        │  (server enqueues OMR job)
+        ▼
+POST sidecar /omr ──▶  Audiveris ──▶  MusicXML + parts + bar coords
+        │
+        ▼
+Teacher selects parts, sets tempo%, transpose
+        │
+        ▼
+POST /teach/:slug/library/assets/:id/variants
+        │
+        ▼
+POST sidecar /synthesise ──▶  FluidSynth ──▶  WAV blob
+POST sidecar /rasterise  ──▶  PNG pages + bar_coords JSON
+        │
+        ▼
+library_variants row: wav_blob_key, score_render_status='done', bar_coords_json
+        │
+        ▼
+Teacher sends media_token links to student
+Student plays WAV + sees score pages scrolling with playback position</div>
+
+<h3>Error handling</h3>
+<p>Sidecar errors are classified server-side before surfacing to the teacher:</p>
+<ul>
+  <li><code>AUDIVERIS_MISSING</code> — OMR tool not installed in sidecar container</li>
+  <li><code>FLUIDSYNTH_MISSING</code> — synthesiser not installed</li>
+  <li><code>SidecarBadInput</code> — 422 from sidecar (malformed PDF/MIDI)</li>
+  <li><code>SidecarUnavailable</code> — connection failure or timeout → HTTP 503</li>
+</ul>
+
+<p>Score render status is tracked in <code>library_variants.score_render_status</code>
+(<code>'pending' | 'rendering' | 'done' | 'failed'</code>). On server startup,
+<code>cleanup.rs</code> re-queues variants stuck in <code>'rendering'</code> (crash
+recovery).</p>
+</section>
+
+
+<!-- ══════════════════════════════════════════════════════════════
+     DATABASE
+═══════════════════════════════════════════════════════════════ -->
+<section id="database">
+<h2>Database</h2>
+
+<p>PostgreSQL, 14 migrations managed by SQLx embedded in the binary. Migrations run at
+startup when <code>SB_MIGRATE_URL</code> is set (gated to avoid accidental migration in
+read replicas or dev). All timestamps are <code>BIGINT</code> Unix seconds (not
+<code>TIMESTAMPTZ</code>) — an explicit decision to avoid timezone ambiguity and simplify
+TTL arithmetic in Rust.</p>
+
+<h3>Schema summary</h3>
+<table>
+  <tr><th>Table</th><th>Purpose</th><th>Key notes</th></tr>
+  <tr><td><code>teachers</code></td><td>Teacher accounts</td><td>email CITEXT UNIQUE, slug CITEXT UNIQUE, password_hash BYTEA (Argon2id)</td></tr>
+  <tr><td><code>magic_links</code></td><td>Password-reset / login tokens</td><td>token_hash BYTEA PK (HMAC-SHA256); consumed_at nullable</td></tr>
+  <tr><td><code>sessions</code></td><td>Login session cookies</td><td>cookie_hash BYTEA PK; expires_at enforced in code</td></tr>
+  <tr><td><code>signup_attempts</code></td><td>Rate-limit audit log</td><td>No raw PII beyond email for rate-limit keying</td></tr>
+  <tr><td><code>session_log</code></td><td>Per-session telemetry</td><td>student_email_hash (sha256+pepper), peak_loss_bp, peak_rtt_ms, ended_reason; NO peer IP</td></tr>
+  <tr><td><code>session_students</code></td><td>De-duplicated student identities</td><td>Keyed on email_hash; first_seen timestamp</td></tr>
+  <tr><td><code>session_events</code></td><td>In-session event stream</td><td>event_type TEXT; used for session history tab</td></tr>
+  <tr><td><code>recordings</code></td><td>Recording metadata</td><td>blob_key nullable (nulled on purge); token_hash for student access gate</td></tr>
+  <tr><td><code>recording_gate_attempts</code></td><td>Recording access rate limit</td><td>Per-IP brute-force protection</td></tr>
+  <tr><td><code>library_assets</code></td><td>Accompaniment library items</td><td>asset_type: pdf/midi/wav; musicxml_blob_key nullable</td></tr>
+  <tr><td><code>library_asset_parts</code></td><td>OMR-extracted score parts</td><td>part_name, instrument, has_notes</td></tr>
+  <tr><td><code>library_score_pages</code></td><td>Rendered score page blobs</td><td>page_num indexed; blob_key → Azure</td></tr>
+  <tr><td><code>library_variants</code></td><td>Tempo/transpose configurations</td><td>score_render_status enum; bar_coords_json, bar_timings_json for playback sync</td></tr>
+</table>
+
+<h3>PII handling</h3>
+<ul>
+  <li>Student email stored only as <code>sha256(lower(email) || pepper)</code> where
+  pepper is ≥32 random bytes in production.</li>
+  <li>Peer IP is <em>never</em> stored in the session log.</li>
+  <li>Recording metadata is soft-deleted (<code>deleted_at</code> + <code>blob_key = NULL</code>)
+  rather than hard-deleted.</li>
+  <li>Magic link tokens stored as HMAC-SHA256; the raw token is only in the emailed URL.</li>
+</ul>
+</section>
+
+
+<!-- ══════════════════════════════════════════════════════════════
+     SECURITY
+═══════════════════════════════════════════════════════════════ -->
+<section id="security">
+<h2>Security model</h2>
+
+<h3>Authentication layers</h3>
+<table>
+  <tr><th>Principal</th><th>Mechanism</th><th>Storage</th></tr>
+  <tr><td>Teacher</td><td>Argon2id password + session cookie (httpOnly, Secure, SameSite=Lax)</td><td><code>sessions</code> table, cookie_hash BYTEA</td></tr>
+  <tr><td>Teacher (reset)</td><td>Magic link (HMAC-SHA256 token, email-delivered, 24h TTL)</td><td><code>magic_links</code> table</td></tr>
+  <tr><td>Student</td><td>No authentication — email is a per-session label only</td><td>Not persisted</td></tr>
+  <tr><td>Recording access (student)</td><td>Time-limited token in URL (24h)</td><td><code>recordings.token_hash</code></td></tr>
+  <tr><td>Sidecar</td><td>Bearer token (server → sidecar); host allowlist</td><td>Config env var</td></tr>
+</table>
+
+<h3>Transport security</h3>
+<ul>
+  <li><strong>WebSocket Origin check</strong> — server rejects connections where
+  <code>Origin</code> header does not match <code>config.base_url.origin()</code>.
+  Prevents cross-site WebSocket hijacking (CSWSH).</li>
+  <li><strong>TURN credentials</strong> — HMAC-authenticated, short-lived (config
+  <code>turn_ttl_secs</code>, typically 60s). Issued by the Rust server; coturn validates
+  server signature. Prevents TURN abuse for bandwidth-at-cost attacks.</li>
+  <li><strong>TLS everywhere</strong> — Cloudflare → Azure (TLS 1.2+, no plain HTTP
+  leg). PostgreSQL TLS required. Azure Blob Storage HTTPS only.</li>
+  <li><strong>Sidecar SSRF prevention</strong> — sidecar host is validated against
+  <code>config.sidecar_host_allowlist</code>; the HTTP client will not follow redirects
+  to unlisted hosts.</li>
+</ul>
+
+<h3>Rate limiting</h3>
+<table>
+  <tr><th>Endpoint</th><th>Limit</th><th>Window</th><th>Key</th></tr>
+  <tr><td>Signup</td><td>3 attempts / email; 10 / IP</td><td>1 hour</td><td>email + IP</td></tr>
+  <tr><td>WebSocket join</td><td>10 joins / IP</td><td>60 seconds</td><td>source IP</td></tr>
+  <tr><td>TURN credentials</td><td>10 fetches / IP</td><td>60 seconds</td><td>source IP</td></tr>
+  <tr><td>Recording gate verify</td><td>5 attempts / IP</td><td>5 minutes</td><td>source IP</td></tr>
+</table>
+
+<h3>Teacher room controls</h3>
+<ul>
+  <li><strong>Manual admission</strong> — no student enters a session without explicit
+  teacher action. Lobby is always visible to teacher.</li>
+  <li><strong>IP block</strong> — teacher can block a student's IP for the lesson duration.
+  Blocks are stored in-memory in <code>RoomState.blocked</code>, FIFO capacity 256 (oldest
+  evicted on overflow).</li>
+  <li><strong>Role isolation</strong> — teacher role is validated against slug ownership on
+  every WS message. A teacher cannot issue commands in another teacher's room.</li>
+</ul>
+
+<h3>Container security</h3>
+<ul>
+  <li>Runtime image is <code>distroless/cc-debian12</code> — no shell, no package manager,
+  no root.</li>
+  <li>Non-root UID 65532.</li>
+  <li>No secrets baked into the image — all via environment variables at runtime.</li>
+  <li><code>SecretString</code> wrapper prevents accidental logging of sensitive config
+  values.</li>
+</ul>
+</section>
+
+
+<!-- ══════════════════════════════════════════════════════════════
+     SCALABILITY
+═══════════════════════════════════════════════════════════════ -->
+<section id="scalability">
+<h2>Scalability</h2>
+
+<div class="callout warn">
+  <div class="callout-title">Fundamental constraint: in-memory room state</div>
+  <code>RoomState</code> lives in-process memory (<code>DashMap</code>). This means
+  a teacher and their admitted student <em>must land on the same replica</em>.
+  Currently satisfied by Azure Container Apps sticky sessions on the WebSocket
+  path. This is the primary scalability ceiling.
+</div>
+
+<h3>What scales horizontally today</h3>
+<ul>
+  <li><strong>HTTP API handlers</strong> — stateless, hit any replica. Recording
+  uploads, library CRUD, auth all scale freely.</li>
+  <li><strong>Database</strong> — PostgreSQL on Azure managed service. Add read replicas
+  for analytics without touching the app.</li>
+  <li><strong>Blob storage</strong> — Azure Blob Storage; horizontally scalable by design.</li>
+  <li><strong>Static assets</strong> — Cloudflare CDN; zero replica load.</li>
+  <li><strong>Media path</strong> — P2P WebRTC; the server carries no media bytes.
+  Each additional lesson adds zero server media bandwidth.</li>
+</ul>
+
+<h3>What does not scale horizontally today</h3>
+<ul>
+  <li><strong>Room state</strong> — in-process. If the teacher's replica dies, the
+  session ends. If load balancer affinity fails, the student's WS hits a different
+  replica and cannot find the room.</li>
+  <li><strong>WS join rate limits</strong> — in-process <code>DashMap</code>. With
+  N replicas, each IP gets N × the configured limit. Acceptable for current scale;
+  replace with Redis-backed buckets before high-traffic growth.</li>
+  <li><strong>OMR job state</strong> — in-process job map. OMR results are lost on
+  crash; sidecar jobs are re-queued at startup for stuck variants only.</li>
+  <li><strong>Media token store</strong> — in-process. Tokens issued by one replica
+  cannot be validated by another. Requires sticky sessions or shared cache (Redis).</li>
+</ul>
+
+<h3>Scalability roadmap signals</h3>
+<p>The architecture is deliberately simple for the current audience (tens of concurrent
+lessons). Natural evolution points, when needed:</p>
+<ul>
+  <li>Replace in-process room state + rate-limit buckets + media tokens with a Redis
+  cluster — room WS affinity becomes soft (reconnect redirects to correct replica).</li>
+  <li>Add a read replica for session history and dashboard queries.</li>
+  <li>Sidecar scales independently — multiple sidecar replicas behind a load balancer
+  with a shared job queue (e.g. Redis list or PostgreSQL advisory locks).</li>
+</ul>
+
+<h3>Replica count</h3>
+<p>Current deployment: 2–3 replicas (CPU-triggered autoscale). Each replica handles
+multiple concurrent rooms (capped by <code>config.max_active_rooms</code>). The
+<code>AtomicUsize</code> cap is per-replica; total system capacity is
+<code>max_active_rooms × replica_count</code>.</p>
+</section>
+
+
+<!-- ══════════════════════════════════════════════════════════════
+     ROBUSTNESS
+═══════════════════════════════════════════════════════════════ -->
+<section id="robustness">
+<h2>Robustness</h2>
+
+<h3>Transient disconnect recovery</h3>
+<p>When a WebRTC connection drops for 2–3 seconds (mobile network switch, brief packet
+loss):</p>
+<ol>
+  <li><code>RTCPeerConnection</code> fires <code>connectionstatechange → 'disconnected'</code>
+  or <code>'failed'</code>.</li>
+  <li><code>reconnect.js</code> starts a recovery timer. If state returns to
+  <code>'connected'</code> within the timer, no action is taken.</li>
+  <li>If not, an ICE restart is attempted (new offer with <code>iceRestart: true</code>).</li>
+  <li>The server keeps the room slot open — there is no server-side eviction timer on
+  an active session.</li>
+  <li>The user sees a brief banner ("Reconnecting..."); the session resumes without
+  re-entering the lobby.</li>
+</ol>
+
+<h3>Score render crash recovery</h3>
+<p>If the server crashes while a variant is in <code>score_render_status = 'rendering'</code>,
+the background task in <code>cleanup.rs</code> detects these on startup and re-queues
+them. This prevents variants from being permanently stuck in a non-queryable state after
+a deploy or crash.</p>
+
+<h3>OMR job GC</h3>
+<p>OMR jobs that never get a sidecar response (timeout, sidecar crash) are evicted from
+the in-memory job map after 10 minutes. The teacher sees an error and can retry.</p>
+
+<h3>Graceful shutdown</h3>
+<p><code>main.rs</code> installs a <code>SIGTERM</code> handler. On signal:</p>
+<ol>
+  <li>Stop accepting new connections.</li>
+  <li>Send <code>SessionEnded { reason: server_shutdown }</code> to all active sessions.</li>
+  <li>Persist peak session metrics to <code>session_log</code> for any sessions in flight.</li>
+  <li>Drain the connection pool.</li>
+</ol>
+<p>Azure Container Apps sends SIGTERM before replacing a revision. The 30s drain window
+is sufficient for a graceful handoff.</p>
+
+<h3>PostgreSQL migration safety</h3>
+<p>Migrations are embedded in the binary via SQLx's compile-time checked migrations.
+The <code>SB_MIGRATE_URL</code> env-var gates migration execution — if not set, the
+server starts against whatever schema exists. This prevents accidental migration on
+read replicas or in test environments.</p>
+
+<h3>Deploy verification</h3>
+<p>After a CI deploy, the pipeline polls <code>/healthz</code> for the expected binary
+SHA. This prevents a stale revision (e.g. one where ACR pull failed) from being
+declared healthy. The <code>/healthz</code> endpoint is exempt from auth and rate
+limiting.</p>
+
+<h3>Known failure modes</h3>
+<table>
+  <tr><th>Failure</th><th>Effect</th><th>Mitigation</th></tr>
+  <tr><td>Replica crash during session</td><td>Session ends; teacher must re-admit student from lobby</td><td>Azure Container Apps health checks restart replica quickly; session log is flushed on SIGTERM</td></tr>
+  <tr><td>Sidecar unavailable</td><td>OMR/synthesis fails; accompanying library shows error; session audio unaffected</td><td>Sidecar is not on the lesson critical path — audio continues</td></tr>
+  <tr><td>PostgreSQL unavailable</td><td>Auth and library operations fail; in-flight sessions continue (room state is in-memory)</td><td>SQLx pool retries; Azure managed Postgres has zone-redundant HA</td></tr>
+  <tr><td>TURN relay down</td><td>Lessons on symmetric NAT networks fail ICE; direct STUN succeeds for most networks</td><td>coturn is on a dedicated VM; STUN-only works for ~85% of network topologies</td></tr>
+  <tr><td>Blob storage unavailable</td><td>Recording upload/download and score pages fail; session audio unaffected</td><td>Azure Blob has 99.99% SLA; recordings are not on the lesson critical path</td></tr>
+</table>
+</section>
+
+
+<!-- ══════════════════════════════════════════════════════════════
+     CI/CD
+═══════════════════════════════════════════════════════════════ -->
+<section id="cicd">
+<h2>CI/CD pipeline</h2>
+
+<p>Pipeline defined in <code>.github/workflows/ci.yml</code>.</p>
+
+<h3>PR checks (no deploy)</h3>
+<ul>
+  <li>Rust: <code>cargo test --workspace</code> (all unit + integration tests)</li>
+  <li>Rust: <code>cargo clippy --deny warnings</code> (includes
+  <code>await_holding_lock</code> deny)</li>
+  <li>JS: unit tests (<code>web/assets/tests/</code>)</li>
+  <li>Token audit: <code>python3 scripts/token-audit.py</code> (fails CI on
+  tier-1 context growth)</li>
+</ul>
+
+<h3>Main branch deploy sequence</h3>
+<div class="diagram">
+push to main
+    │
+    ▼
+Run tests (parallel: Rust, JS, token audit)
+    │ pass
+    ▼
+Detect changed components (server vs sidecar)
+    │
+    ├─── server changed ──▶  docker build singing-bridge-server:&lt;SHA&gt;
+    │                         push to sbprodacr.azurecr.io
+    │
+    └─── sidecar changed ──▶ docker build singing-bridge-sidecar:&lt;SHA&gt;
+                              push to sbprodacr.azurecr.io
+    │
+    ▼
+Update Container App YAML (image ref → :&lt;SHA&gt;)
+az containerapp update ...
+    │
+    ▼
+Poll provisioning (max 3 min, 10s intervals)
+    │
+    ▼
+GET /healthz → assert { sha: "&lt;expected&gt;" }
+    │ matches
+    ▼
+Promote :&lt;SHA&gt; → :latest tag in ACR
+    │
+    ▼
+Deploy complete ✓</div>
+
+<h3>Key pipeline properties</h3>
+<ul>
+  <li><strong>ACR mirror for base images</strong> — <code>debian:bookworm-slim</code>
+  and <code>distroless/cc-debian12</code> are mirrored in ACR to avoid Docker Hub
+  rate-limits in parallel CI builds.</li>
+  <li><strong>Cache bust on web layer</strong> — ACR build cache is invalidated for the
+  web asset layer on each deploy, ensuring stale HTML/JS is never served from a cached
+  layer after a change.</li>
+  <li><strong>SHA verification before :latest promotion</strong> — prevents a broken
+  revision from being labelled latest if the health check fails.</li>
+  <li><strong>workflow_dispatch for full rebuild</strong> — force rebuilds both images
+  even if unchanged (e.g. after base image security patch).</li>
+</ul>
+
+<h3>Infrastructure-as-code</h3>
+<p>Azure resources are defined in Bicep templates (<code>infra/bicep/</code>). Container
+App environment, ACR, PostgreSQL instance, network rules, and managed identity bindings
+are all templated. Cloudflare Worker and DNS are managed separately
+(<code>infra/cloudflare/</code>). Database backup job in <code>infra/backup-job/</code>
+(Azure Container Job, scheduled).</p>
+</section>
+
+
+<!-- ══════════════════════════════════════════════════════════════
+     DEVELOPMENT PROCESS
+═══════════════════════════════════════════════════════════════ -->
+<section id="dev">
+<h2>Development process</h2>
+
+<h3>Local stack</h3>
+<p><code>docker-compose.yml</code> runs the full local stack:</p>
+<ul>
+  <li>Rust server (hot-reload via <code>cargo watch</code>)</li>
+  <li>Python sidecar</li>
+  <li>PostgreSQL</li>
+  <li>Dev blob store (local filesystem, served via <code>/api/dev-blob/:key</code>)</li>
+  <li>Dev mailer (magic-link URLs written to a file, not emailed)</li>
+</ul>
+
+<p>Local server start (without Docker) requires fetching the database URL from Azure Key
+Vault: see <code>memory/reference_server_start.md</code>.</p>
+
+<h3>Dev-only routes</h3>
+<p>Several routes exist only in non-production builds:</p>
+<ul>
+  <li><code>GET /loopback</code> — round-trip latency measurement page</li>
+  <li><code>POST /api/synthetic-auth</code> — create an authenticated session without
+  email/password (load testing)</li>
+  <li><code>GET /test-peer</code>, <code>POST /test-peer/session</code> — spawn a bot
+  WebRTC peer for integration testing</li>
+  <li><code>GET /api/dev-blob/:key</code> — serve local blob files</li>
+  <li><code>GET /debug-overlay</code> JS module — real-time codec/latency/loss stats
+  overlay on video tiles</li>
+</ul>
+
+<h3>Council of Experts review</h3>
+<p>All sprint plans and code changes go through an automated multi-reviewer process
+before merge:</p>
+<pre><code>./scripts/council-review.py plan &lt;N&gt; "&lt;title&gt;"
+./scripts/council-review.py code &lt;N&gt; "&lt;title&gt;"</code></pre>
+<p>Four parallel Claude CLI subprocesses act as reviewers: Security, Code Quality,
+Test Quality, and Domain. A consolidator aggregates findings. Findings are tracked with
+state: <code>OPEN → ADDRESSED → VERIFIED</code> (or <code>WONTFIX / RECURRING</code>).
+Code review is against a base commit tag (<code>.sprint-base-commit-N</code>); untracked
+files are rejected to prevent reviewers diffing a dirty tree.</p>
+
+<h3>File header convention</h3>
+<p>Every source file carries a structured header block:</p>
+<pre><code><span class="cm">// File:        server/src/ws/pump.rs
+// Purpose:     Per-connection WebSocket write pump (sole writer of each WS socket)
+// Role:        Called by dispatch task; receives PumpDirective via mpsc channel
+// Exports:     PumpTask, PumpDirective
+// Depends:     state::ClientHandle
+// Invariants:  Only one pump task per connection; PumpDirective::Close carries close code
+// Last updated: Sprint 30</span></code></pre>
+<p>A PostToolUse hook (<code>scripts/bump-header.py</code>) automatically advances
+<code>Last updated</code> on every Edit/Write. <code>scripts/check-headers.py --strict</code>
+is a mandatory gate in the "Complete" step of every sprint.</p>
+
+<h3>Sprint lifecycle</h3>
+<p>Sprints follow a structured process from planning through completion:</p>
+<ol>
+  <li><strong>Plan</strong> — draft <code>PLAN_Sprint&lt;N&gt;.md</code> with mandatory
+  User Outcome section (who benefits, what success looks like, why now) and Test Strategy
+  section. Submit for council plan review.</li>
+  <li><strong>Implement</strong> — commit before requesting code review (reviewers diff
+  against base commit tag).</li>
+  <li><strong>Code review</strong> — council code review with appropriate lens selection
+  (<code>--auto-lenses</code> for narrow diffs; explicit lens list for focused reviews).</li>
+  <li><strong>Complete</strong> — verify all deliverables via
+  <code>python3 scripts/check-sprint-completion.py &lt;N&gt;</code>, update
+  <code>SPRINTS.md</code> and <code>knowledge/</code>, run
+  <code>check-headers.py --strict</code>, resolve all findings, archive plan.</li>
+</ol>
+
+<h3>Codegraph</h3>
+<p>A SQLite-backed codegraph (<code>.claude/codegraph.db</code>) indexes file headers and
+dependencies. MCP tools (<code>codegraph_context_for</code>,
+<code>codegraph_search_headers</code>, etc.) are the primary interface for navigating the
+codebase before reading files. Updated automatically after every Edit/Write via a
+PostToolUse hook. Manually refreshed with
+<code>python3 scripts/index-codebase.py --incremental</code>.</p>
+</section>
+
+
+<!-- ══════════════════════════════════════════════════════════════
+     SPRINT HISTORY
+═══════════════════════════════════════════════════════════════ -->
+<section id="sprints">
+<h2>Sprint history</h2>
+<p>Key architectural capabilities by sprint. See <code>Documentation/PLAN_history.md</code>
+for full archived plans and findings.</p>
+
+<div class="timeline">
+  <div class="tl-item done">
+    <div class="tl-label">Sprint 1–4</div>
+    <div class="tl-text">WebRTC P2P foundation: signalling server, teacher identity (magic link), lobby,
+    Opus music-mode audio, two-tile video UI, bandwidth adaptation loop, connection quality
+    indicators, transient disconnect recovery.</div>
+  </div>
+  <div class="tl-item done">
+    <div class="tl-label">Sprint 5</div>
+    <div class="tl-text">Azure Container Apps + Cloudflare deployment, coturn TURN relay, session logging
+    (append-only, hashed email, peak metrics).</div>
+  </div>
+  <div class="tl-item done">
+    <div class="tl-label">Sprint 6</div>
+    <div class="tl-text">Session recording — MediaRecorder, chunked upload, Azure Blob storage, student
+    access via time-limited token, recording gate rate limiting.</div>
+  </div>
+  <div class="tl-item done">
+    <div class="tl-label">Sprint 10</div>
+    <div class="tl-text">Teacher password authentication (Argon2id), magic-link as password-reset escape
+    hatch. Session cookie model hardened.</div>
+  </div>
+  <div class="tl-item done">
+    <div class="tl-label">Sprint 12–14</div>
+    <div class="tl-text">Accompaniment library: PDF upload, OMR via Audiveris, MIDI/WAV synthesis via
+    FluidSynth, tempo/transpose variants, score page rasterisation, bar-walkthrough sync,
+    Python sidecar architecture.</div>
+  </div>
+  <div class="tl-item done">
+    <div class="tl-label">Sprint 16</div>
+    <div class="tl-text">PostgreSQL migration — SQLite removed, BIGINT timestamps, SQLx migrations
+    embedded in binary.</div>
+  </div>
+  <div class="tl-item done">
+    <div class="tl-label">Sprint 18–19</div>
+    <div class="tl-text">Session history tab, student tracking (de-duplicated by email hash),
+    session_events table, PostgreSQL finalization and connection health improvements.</div>
+  </div>
+  <div class="tl-item done">
+    <div class="tl-label">Sprint 20</div>
+    <div class="tl-text">iOS reclassified to Supported tier. Acoustic profile machinery: browser detection
+    returns <code>IosForced</code> profile (OS-enforced AEC accepted as invariant, not a
+    bug).</div>
+  </div>
+  <div class="tl-item done">
+    <div class="tl-label">Sprint 26–29</div>
+    <div class="tl-text">Accompaniment refinements: MIDI→MusicXML conversion, score render status
+    tracking, startup crash recovery for stuck variants, pitch display, dual audio track
+    parallel paths (headphone mode vs AEC mode).</div>
+  </div>
+  <div class="tl-item done">
+    <div class="tl-label">Sprint 30</div>
+    <div class="tl-text">Full-viewport session takeover UI, <code>Promise.allSettled</code> for track
+    fetch resilience, upload size configurability, deploy environment gate.</div>
+  </div>
+</div>
+</section>
+
+</main>
+</div>
+
+<script>
+  // Active nav link highlighting
+  const sections = document.querySelectorAll('section[id]');
+  const navLinks = document.querySelectorAll('nav a[href^="#"]');
+
+  const observer = new IntersectionObserver((entries) => {
+    entries.forEach(entry => {
+      if (entry.isIntersecting) {
+        navLinks.forEach(a => a.classList.remove('active'));
+        const active = document.querySelector(`nav a[href="#${entry.target.id}"]`);
+        if (active) active.classList.add('active');
+      }
+    });
+  }, { rootMargin: '-20% 0px -70% 0px' });
+
+  sections.forEach(s => observer.observe(s));
+</script>
+</body>
+</html>

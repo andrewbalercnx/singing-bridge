@@ -15,7 +15,18 @@
     }
     var form = document.getElementById('student-auth-form');
     var inputEl = document.getElementById('student-auth-token');
-    inputEl.value = decodeURIComponent(m[1]);
+    if (!form || !inputEl) {
+        if (status) status.textContent = 'Page error. Please refresh and try again.';
+        return;
+    }
+    var token;
+    try {
+        token = decodeURIComponent(m[1]);
+    } catch (_) {
+        if (status) status.textContent = 'Sign-in link is malformed. Please request a new one.';
+        return;
+    }
+    inputEl.value = token;
     history.replaceState(null, '', '/student/auth');
     form.submit();
 }());

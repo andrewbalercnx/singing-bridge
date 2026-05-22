@@ -1,7 +1,7 @@
 // File: web/assets/tests/student-auth.test.js
 // Purpose: Unit tests for student-auth.js: hash extraction, form auto-submit,
 //          history cleanup, and XSS safety of hidden input assignment.
-// Last updated: Sprint 32D (2026-05-22) -- initial: 4 tests for hash extraction, form submit, history, XSS
+// Last updated: Sprint 32D (2026-05-22) -- add malformed-fragment and null-DOM guard tests
 
 'use strict';
 
@@ -98,4 +98,28 @@ test('student-auth sets input value not innerHTML', () => {
     assert.equal(inputEl.value, rawToken, 'decodeURIComponent applied to .value');
     assert.equal(inputEl.innerHTML, null, 'innerHTML must never be assigned');
     assert.equal(inputEl.outerHTML, null, 'outerHTML must never be assigned');
+});
+
+test('student-auth with malformed percent-encoding does not throw and shows error', () => {
+    // %ZZ is an invalid percent-encoded sequence; decodeURIComponent throws URIError
+    const { form, status } = loadScript('#token=%ZZ');
+    assert.ok(!form.submitted, 'form.submit() must not be called on malformed token');
+    assert.ok(status.textContent.length > 0, 'status text should be set to an error message');
+});
+
+test('student-auth with null form element does not throw', () => {
+    const status = makeStatus();
+    global.window = { location: { hash: '#token=abc' } };
+    global.location = { hash: '#token=abc' };
+    global.history = { replaceState() {} };
+    global.document = {
+        getElementById(id) {
+            if (id === 'status') return status;
+            return null; // form and inputEl are missing
+        },
+    };
+    const key = require.resolve('../student-auth.js');
+    delete require.cache[key];
+    assert.doesNotThrow(() => require('../student-auth.js'), 'should not throw when DOM elements are missing');
+    assert.ok(status.textContent.length > 0, 'status should be updated with an error message');
 });

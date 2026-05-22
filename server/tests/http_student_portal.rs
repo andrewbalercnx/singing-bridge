@@ -451,13 +451,10 @@ async fn test_post_student_login_email_url_uses_fragment() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn test_get_student_auth_valid_token_renders_confirm_page() {
-    // After the fragment-auth change, GET /student/auth always serves the auth page + JS,
-    // regardless of any query params. The JS reads #token from the fragment and auto-submits.
+async fn test_get_student_auth_serves_auth_page_with_script() {
+    // GET /student/auth always serves the auth page + student-auth.js, regardless of
+    // any query params. The JS reads #token from the fragment and auto-submits to POST.
     let app = common::spawn_app().await;
-    let student_id = common::create_student_account(&app, "ga@test.com", "GA").await;
-    let token = common::issue_login_token_for(&app, student_id).await;
-    let _ = token; // token lives in the fragment, not used by GET
 
     let resp = app
         .client

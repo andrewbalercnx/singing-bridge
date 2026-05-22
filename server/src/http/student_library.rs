@@ -191,7 +191,7 @@ pub(crate) async fn post_student_upload(
 
     let title = headers
         .get("x-title")
-        .and_then(|v| v.to_str().ok())
+        .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
         .unwrap_or("Untitled")
         .trim()
         .to_string();

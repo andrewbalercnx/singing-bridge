@@ -1,6 +1,6 @@
 # File: .config/nextest.toml
 # Purpose: cargo-nextest configuration — limits concurrency for connection-sensitive tests.
-# Last updated: Sprint 28 (2026-05-08) -- local postgres service; ws_accompaniment fully parallel
+# Last updated: Sprint 32C (2026-05-22) -- add http_students priority 78
 
 [profile.default]
 
@@ -45,6 +45,10 @@ priority = 82
 [[profile.ci.overrides]]
 filter = 'binary(cleanup)'
 priority = 80
+
+[[profile.ci.overrides]]
+filter = 'binary(http_students)'
+priority = 78
 
 [[profile.ci.overrides]]
 filter = 'binary(db_error_500)'

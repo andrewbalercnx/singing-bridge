@@ -4,7 +4,7 @@
   Purpose: Teacher-side landing page. The sb:debug placeholder is
            replaced server-side with a <meta name="sb-debug"> tag
            when config.dev is true (empty string otherwise).
-  Last updated: Sprint 15 (2026-04-23) -- design system migration
+  Last updated: Sprint 32C (2026-05-22) -- add send-recording-name span
 -->
 <html lang="en">
 <head>
@@ -80,7 +80,7 @@
       <!-- Post-session: send recording link -->
       <dialog id="send-recording-modal" class="sb-dialog">
         <form id="send-recording-form" method="dialog">
-          <h2>Send recording to student?</h2>
+          <h2>Send recording to <span id="send-recording-name"></span>?</h2>
           <div class="sb-field sb-mt-4">
             <label class="sb-label" for="send-recording-email">Recipient email</label>
             <input class="sb-input" type="email" id="send-recording-email" autocomplete="off" required>

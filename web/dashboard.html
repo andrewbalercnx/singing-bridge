@@ -2,8 +2,8 @@
 <!--
   File: web/dashboard.html
   Purpose: Teacher dashboard — between-session hub for accessing recordings,
-           accompaniment library, session history, and entering the room.
-  Last updated: Sprint 17 (2026-04-23) -- initial
+           accompaniment library, session history, entering the room, and managing students.
+  Last updated: Sprint 32C (2026-05-22) -- add Students panel
 -->
 <html lang="en">
 <head>
@@ -52,6 +52,14 @@
           <p class="sb-dashboard-loading">Loading…</p>
         </div>
         <a id="library-link" class="sb-btn sb-btn--ghost sb-mt-3" href="#">Manage library →</a>
+      </section>
+
+      <section class="sb-dashboard-panel" id="panel-students">
+        <span class="sb-dashboard-panel-eyebrow">Your students</span>
+        <h2 class="sb-dashboard-panel-title">Students</h2>
+        <div id="students-list" aria-live="polite">
+          <p class="sb-dashboard-loading">Loading…</p>
+        </div>
       </section>
 
     </div>

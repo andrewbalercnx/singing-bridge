@@ -252,12 +252,19 @@ jobs:
             { echo "Revision $NEW_REV did not become healthy within 3 min"; exit 1; }
 
           # 3. Verify /healthz returns the expected SHA (catches old-revision false-green).
+          # Allow 60 s for traffic to cut over after the revision becomes healthy.
           FQDN=$(az containerapp show \
             --name sb-server --resource-group sb-prod-rg \
             --query "properties.configuration.ingress.fqdn" --output tsv)
           if [ "$BUILD_SERVER" = "true" ]; then
-            ACTUAL_SHA=$(curl --fail --silent "https://$FQDN/healthz" | \
-              python3 -c "import sys,json; print(json.load(sys.stdin)['sha'])")
+            sleep 15
+            for j in $(seq 1 6); do
+              ACTUAL_SHA=$(curl --fail --silent "https://$FQDN/healthz" | \
+                python3 -c "import sys,json; print(json.load(sys.stdin)['sha'])") || ACTUAL_SHA=""
+              echo "  sha check $j: $ACTUAL_SHA (expected: $SHA)"
+              [ "$ACTUAL_SHA" = "$SHA" ] && break
+              sleep 10
+            done
             echo "healthz sha: $ACTUAL_SHA (expected: $SHA)"
             [ "$ACTUAL_SHA" = "$SHA" ] || \
               { echo "SHA mismatch — old revision is still serving"; exit 1; }

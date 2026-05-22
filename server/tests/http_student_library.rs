@@ -66,7 +66,7 @@ async fn test_practice_recordings_fk_accompaniment_id_optional() {
     let student_id = common::create_student_account(&app, "fk1@test.com", "FK1").await;
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let result = sqlx::query(
-        "INSERT INTO practice_recordings (student_id, title, accompaniment_id, created_at) VALUES ($1, 'fk-test', NULL, $2) RETURNING id",
+        "INSERT INTO practice_recordings (student_id, title, accompaniment_id, created_at) VALUES ($1, 'fk-test', NULL, $2)",
     )
     .bind(student_id)
     .bind(now)
@@ -82,7 +82,7 @@ async fn test_practice_recordings_fk_student_asset_id_optional() {
     let student_id = common::create_student_account(&app, "fk2@test.com", "FK2").await;
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let result = sqlx::query(
-        "INSERT INTO practice_recordings (student_id, title, student_asset_id, created_at) VALUES ($1, 'fk-test', NULL, $2) RETURNING id",
+        "INSERT INTO practice_recordings (student_id, title, student_asset_id, created_at) VALUES ($1, 'fk-test', NULL, $2)",
     )
     .bind(student_id)
     .bind(now)
@@ -1889,6 +1889,29 @@ async fn test_teacher_share_no_auth_401() {
         .await
         .unwrap();
     assert_eq!(r.status(), 401);
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_teacher_share_empty_student_ids_ok() {
+    // POST with { "student_ids": [] } — zero shares requested → 200 with shared_count=0.
+    let app = common::spawn_app().await;
+    let cookie = app.signup_teacher("t_sharmt@test.com", "room-sharmt").await;
+    let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-sharmt'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let fx = common::seed_accompaniment_asset(&app, teacher_id).await;
+    let r = app.client
+        .post(app.url(&format!("/teach/room-sharmt/library/assets/{}/shares", fx.asset_id)))
+        .header("cookie", format!("sb_session={cookie}"))
+        .json(&serde_json::json!({ "student_ids": [] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(body["shared_count"], 0, "empty student_ids should yield shared_count=0");
     app.shutdown().await;
 }
 

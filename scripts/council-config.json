@@ -13,7 +13,7 @@
     "consolidator_timeout_seconds": 300,
     "max_plan_rounds": 5,
     "max_code_rounds": 6,
-    "max_tests_rounds": 3,
+    "max_tests_rounds": 4,
     "convergence_warning_at": 2,
     "auto_lenses_code_default": true,
     "output_dir": "council",

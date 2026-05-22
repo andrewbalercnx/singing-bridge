@@ -2738,9 +2738,14 @@ def _apply_forced_verdict(
 
 
 def _prepare_council_dir(repo_root: Path, config: dict) -> Path:
-    """Resolve + recreate the council output directory. Bounds-checked
-    to stay inside the repo root (defence against a malicious
-    ``output_dir`` in the config file)."""
+    """Resolve + recreate the council output directory, preserving
+    cross-round metrics files. Bounds-checked to stay inside the repo
+    root (defence against a malicious ``output_dir`` in the config).
+
+    The rmtree clears stale per-round reviewer outputs (security.md etc.)
+    but metrics_Sprint*.jsonl files accumulate one row per round and must
+    survive. They are saved before the wipe and restored after mkdir.
+    """
     output_dir_value = config["council"].get("output_dir", "council")
     council_dir = (repo_root / output_dir_value).resolve()
     repo_root_resolved = repo_root.resolve()
@@ -2750,9 +2755,14 @@ def _prepare_council_dir(repo_root: Path, config: dict) -> Path:
             file=sys.stderr,
         )
         sys.exit(1)
+    saved_metrics: dict[str, str] = {}
     if council_dir.exists():
+        for mf in council_dir.glob("metrics_Sprint*.jsonl"):
+            saved_metrics[mf.name] = mf.read_text()
         shutil.rmtree(council_dir)
     council_dir.mkdir(parents=True)
+    for name, content in saved_metrics.items():
+        (council_dir / name).write_text(content)
     return council_dir
 
 

@@ -71,24 +71,35 @@ def _load_findings(sprint: str) -> list[dict]:
     return rows
 
 
+_REVIEW_TYPE_PRIORITY = {"code": 2, "tests": 1, "plan": 0}
+
+
 def _load_metrics_last_row(sprint: str) -> dict:
-    """Return the last (highest-round) data row from the metrics JSONL."""
+    """Return the authoritative final-round metrics row for a sprint.
+
+    When both plan and code (or tests) rows exist, prefer the code/tests
+    row — it reflects the final state of the implementation. Within a
+    review type, take the highest round number.
+    """
     path = _COUNCIL_DIR / f"metrics_Sprint{sprint}.jsonl"
     if not path.exists():
         return {}
-    last = {}
+    best: dict = {}
     for line in path.read_text().splitlines():
         line = line.strip()
         if not line or "_schema" in line:
             continue
         try:
             row = json.loads(line)
-            # pick the row with the highest round number
-            if row.get("round", 0) >= last.get("round", 0):
-                last = row
         except json.JSONDecodeError:
             continue
-    return last
+        row_priority = _REVIEW_TYPE_PRIORITY.get(row.get("review_type", "plan"), 0)
+        best_priority = _REVIEW_TYPE_PRIORITY.get(best.get("review_type", "plan"), 0)
+        if row_priority > best_priority:
+            best = row
+        elif row_priority == best_priority and row.get("round", 0) >= best.get("round", 0):
+            best = row
+    return best
 
 
 # ---------------------------------------------------------------------------

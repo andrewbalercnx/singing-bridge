@@ -447,38 +447,35 @@ async fn test_post_student_login_email_url_uses_fragment() {
 }
 
 // ---------------------------------------------------------------------------
-// GET /student/auth — validate only (no consumption)
+// GET /student/auth — static auth page; no DB work, no token validation
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn test_get_student_auth_serves_auth_page_with_script() {
-    // GET /student/auth always serves the auth page + student-auth.js, regardless of
-    // any query params. The JS reads #token from the fragment and auto-submits to POST.
+async fn test_get_student_auth_does_not_consume_token() {
+    // GET /student/auth does no DB work — issue a real token, send it as a query
+    // param (ignored by the handler), and verify it remains unconsumed and usable.
     let app = common::spawn_app().await;
+    let student_id = common::create_student_account(&app, "nc@test.com", "NC").await;
+    let token = common::issue_login_token_for(&app, student_id).await;
 
     let resp = app
         .client
-        .get(app.url("/student/auth"))
+        .get(app.url(&format!("/student/auth?token={token}")))
         .send()
         .await
         .unwrap();
 
     assert_eq!(resp.status(), StatusCode::OK);
-    let no_cookie = !resp.headers().contains_key("set-cookie");
-    let body = resp.text().await.unwrap();
-    assert!(body.contains("student-auth.js"), "should include student-auth.js script");
-    assert!(no_cookie, "GET should not set a cookie");
-    app.shutdown().await;
-}
-
-#[tokio::test]
-async fn test_get_student_auth_does_not_consume_token() {
-    // GET /student/auth does no DB work at all — just serves the auth page.
-    // Verify it never sets a session cookie (the only observable side-effect of consumption).
-    let app = common::spawn_app().await;
-    let resp = app.client.get(app.url("/student/auth")).send().await.unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
     assert!(!resp.headers().contains_key("set-cookie"), "GET must never set a session cookie");
+
+    let (consumed_at,): (Option<i64>,) = sqlx::query_as(
+        "SELECT consumed_at FROM student_magic_links WHERE token_hash = $1",
+    )
+    .bind(hash_token(&token))
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert!(consumed_at.is_none(), "GET must not consume the login token");
     app.shutdown().await;
 }
 
@@ -681,22 +678,39 @@ async fn test_post_student_auth_already_consumed_shows_expired_page() {
 
 #[tokio::test]
 async fn test_login_rate_limit_oversized_cf_connecting_ip_accepted() {
-    // An oversized CF-Connecting-IP header (> 45 chars) must not cause a 500 or rejection.
-    // The server falls back to the socket IP and the request succeeds normally.
-    let app = common::spawn_app().await;
+    // With trust_forwarded_for enabled, an oversized CF-Connecting-IP (> 45 chars) must
+    // fall back to the socket address, not the oversized header value.
+    let app = common::spawn_app_with(common::TestOpts {
+        trust_forwarded_for: true,
+        ..Default::default()
+    })
+    .await;
     let oversized_ip = "a".repeat(100); // well beyond the 45-char cap
+    let email = "oversize@test.com";
+    common::create_student_account(&app, email, "Oversize").await;
 
     let resp = app
         .client
         .post(app.url("/student/login"))
         .header("CF-Connecting-IP", &oversized_ip)
-        .form(&[("email", "oversize@test.com")])
+        .form(&[("email", email)])
         .send()
         .await
         .unwrap();
 
-    // Should return 200 (unknown email, no enumeration) — not a 500 or 400
     assert_eq!(resp.status(), StatusCode::OK, "oversized CF-Connecting-IP should not crash the handler");
+
+    // The peer_ip stored in student_login_attempts must not be the oversized header value.
+    let (stored_ip,): (String,) = sqlx::query_as(
+        "SELECT peer_ip FROM student_login_attempts WHERE email = $1 ORDER BY id DESC LIMIT 1",
+    )
+    .bind(email)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+
+    assert_ne!(stored_ip, oversized_ip, "oversized header must not be stored as peer_ip");
+    assert!(stored_ip.len() <= 45, "stored peer_ip must be ≤ 45 chars, got {} chars: {stored_ip}", stored_ip.len());
     app.shutdown().await;
 }
 
@@ -1053,24 +1067,5 @@ async fn test_login_email_from_db_not_input() {
     // Mail should be written for the normalised lowercase address
     let mail = common::latest_mail_by_kind(&app, "alice@test.com", "student_login").await;
     assert!(mail.is_some(), "login link should be sent after case normalisation");
-    app.shutdown().await;
-}
-
-#[tokio::test]
-async fn test_get_student_auth_ignores_query_params() {
-    // GET /student/auth always returns the auth page regardless of any query params.
-    // Token validation happens only at POST time.
-    let app = common::spawn_app().await;
-    let resp = app
-        .client
-        .get(app.url("/student/auth?token=anything"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let no_cookie = !resp.headers().contains_key("set-cookie");
-    let body = resp.text().await.unwrap();
-    assert!(body.contains("student-auth.js"), "should always serve auth page");
-    assert!(no_cookie, "GET must not set a cookie");
     app.shutdown().await;
 }

@@ -126,6 +126,8 @@ pub struct TestOpts {
     pub omr_poll_interval_ms: Option<u64>,
     /// Override OMR reaper timeout (ms). Default 200 ms in reaper boundary tests.
     pub omr_running_timeout_ms: Option<u64>,
+    /// Trust `CF-Connecting-IP` as the peer IP (default: false — socket address used).
+    pub trust_forwarded_for: bool,
 }
 
 impl Default for TestOpts {
@@ -147,6 +149,7 @@ impl Default for TestOpts {
             accomp_upload_max_bytes: None,
             omr_poll_interval_ms: None,
             omr_running_timeout_ms: None,
+            trust_forwarded_for: false,
         }
     }
 }
@@ -330,6 +333,7 @@ pub async fn spawn_app_with(opts: TestOpts) -> TestApp {
     if let Some(ms) = opts.omr_running_timeout_ms {
         config.omr_running_timeout_ms = ms;
     }
+    config.trust_forwarded_for = opts.trust_forwarded_for;
 
     let pool = init_pool(&db_url).await.unwrap();
     let mailer: Arc<dyn Mailer> = Arc::new(DevMailer::new(&config.dev_mail_dir).await.unwrap());

@@ -95,6 +95,11 @@ impl MediaTokenStore {
     pub fn len(&self) -> usize {
         self.map.len()
     }
+
+    /// Return the expiry instant for a token. Used in integration tests to assert issued TTL.
+    pub fn get_expires_at(&self, token: &str) -> Option<std::time::Instant> {
+        self.map.get(token).map(|e| e.expires_at)
+    }
 }
 
 impl Default for MediaTokenStore {

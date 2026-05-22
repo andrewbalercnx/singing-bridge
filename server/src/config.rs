@@ -98,6 +98,8 @@ pub struct Config {
     pub sidecar_host_allowlist: Vec<String>,
     // Accompaniment
     pub accomp_upload_max_bytes: u64,
+    // Student library upload cap (default 100 MB; overridable in tests via TestOpts)
+    pub student_upload_max_bytes: u64,
     pub media_token_ttl_secs: u64,
     // OMR worker
     pub omr_poll_interval_ms: u64,
@@ -155,6 +157,7 @@ impl Config {
             sidecar_secret: SecretString::new("dev-sidecar-secret"),
             sidecar_host_allowlist: vec![],
             accomp_upload_max_bytes: DEFAULT_ACCOMP_UPLOAD_MAX_BYTES,
+            student_upload_max_bytes: 100 * 1024 * 1024,
             media_token_ttl_secs: 3600,
             omr_poll_interval_ms: 2000,
             omr_running_timeout_ms: 1_800_000,
@@ -302,6 +305,10 @@ impl Config {
                 .unwrap_or_else(|_| DEFAULT_ACCOMP_UPLOAD_MAX_BYTES.to_string())
                 .parse::<u64>()
                 .map_err(|e| ConfigError::Invalid("SB_UPLOAD_MAX_BYTES", format!("{e}")))?,
+            student_upload_max_bytes: std::env::var("SB_STUDENT_UPLOAD_MAX_BYTES")
+                .unwrap_or_else(|_| (100u64 * 1024 * 1024).to_string())
+                .parse::<u64>()
+                .map_err(|e| ConfigError::Invalid("SB_STUDENT_UPLOAD_MAX_BYTES", format!("{e}")))?,
             media_token_ttl_secs: std::env::var("SB_MEDIA_TOKEN_TTL_SECS")
                 .unwrap_or_else(|_| "3600".into())
                 .parse()

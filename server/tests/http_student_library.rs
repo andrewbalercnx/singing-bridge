@@ -200,7 +200,7 @@ async fn test_student_upload_midi_returns_400_invalid_mime() {
 async fn test_student_upload_too_large_returns_413() {
     // Use a very small upload cap to avoid sending real 100MB.
     let app = common::spawn_app_with(common::TestOpts {
-        accomp_upload_max_bytes: Some(512), // proxy: student upload limit configured low
+        student_upload_max_bytes: Some(512),
         ..Default::default()
     })
     .await;
@@ -496,7 +496,7 @@ async fn test_student_list_own_includes_media_token() {
     let body: serde_json::Value = r.json().await.unwrap();
     let assets = body["assets"].as_array().unwrap();
     let asset = assets.iter().find(|a| a["title"] == "tokenized").expect("asset should be present");
-    assert!(asset["token"].as_str().is_some(), "should include media token");
+    assert!(asset["media_token"].as_str().is_some(), "should include media_token field");
     app.shutdown().await;
 }
 
@@ -904,16 +904,24 @@ async fn test_student_asset_token_ttl_five_minutes() {
         .send()
         .await
         .unwrap();
+    let before_issue = std::time::Instant::now();
     assert_eq!(r.status(), 200);
     let token = r.json::<serde_json::Value>().await.unwrap()["token"]
         .as_str()
         .unwrap()
         .to_string();
-    // Verify token is stored and maps to the correct blob_key.
-    // Implementation must call issue_token with Duration::from_secs(300).
+    let after_issue = std::time::Instant::now();
+    // Verify token maps to the correct blob_key.
     let (stored_key, _no_cache) = app.state.media_tokens.get_entry(&token)
         .expect("token should be present in store immediately after issuance");
     assert_eq!(stored_key, blob_key, "token should map to the asset blob_key");
+    // Assert TTL is approximately 300 s (5 minutes).
+    let expires_at = app.state.media_tokens.get_expires_at(&token)
+        .expect("expires_at must be present");
+    assert!(expires_at >= before_issue + std::time::Duration::from_secs(299),
+        "token must expire at least 299 s after issue request began");
+    assert!(expires_at <= after_issue + std::time::Duration::from_secs(301),
+        "token must expire at most 301 s after issue response was received");
     app.shutdown().await;
 }
 
@@ -994,7 +1002,7 @@ async fn test_student_list_shared_own_shares_only() {
         .unwrap();
     assert_eq!(r.status(), 200);
     let body: serde_json::Value = r.json().await.unwrap();
-    let items = body["accompaniments"].as_array().unwrap();
+    let items = body["shared"].as_array().unwrap();
     assert!(!items.is_empty(), "student A should see shared accompaniment");
     // Student B is not shared → their list should be empty
     let cookie_b = common::issue_student_session(&app, sid_b).await;
@@ -1006,7 +1014,7 @@ async fn test_student_list_shared_own_shares_only() {
         .unwrap();
     assert_eq!(rb.status(), 200);
     let body_b: serde_json::Value = rb.json().await.unwrap();
-    let items_b = body_b["accompaniments"].as_array().unwrap();
+    let items_b = body_b["shared"].as_array().unwrap();
     assert!(items_b.is_empty(), "student B should see no accompaniments (not shared)");
     app.shutdown().await;
 }
@@ -1032,8 +1040,8 @@ async fn test_student_list_shared_has_score_true_when_pages_present() {
         .unwrap();
     assert_eq!(r.status(), 200);
     let body: serde_json::Value = r.json().await.unwrap();
-    let items = body["accompaniments"].as_array().unwrap();
-    let item = items.iter().find(|i| i["id"].as_i64() == Some(fx.asset_id))
+    let items = body["shared"].as_array().unwrap();
+    let item = items.iter().find(|i| i["accompaniment_id"].as_i64() == Some(fx.asset_id))
         .expect("shared accompaniment should be present");
     assert_eq!(item["has_score"], true, "has_score should be true when page_blob_keys_json is set");
     app.shutdown().await;
@@ -1068,8 +1076,8 @@ async fn test_student_list_shared_has_score_false_when_pages_null() {
         .unwrap();
     assert_eq!(r.status(), 200);
     let body: serde_json::Value = r.json().await.unwrap();
-    let items = body["accompaniments"].as_array().unwrap();
-    let item = items.iter().find(|i| i["id"].as_i64() == Some(acc_id))
+    let items = body["shared"].as_array().unwrap();
+    let item = items.iter().find(|i| i["accompaniment_id"].as_i64() == Some(acc_id))
         .expect("shared accompaniment should be present");
     assert_eq!(item["has_score"], false, "has_score should be false when page_blob_keys_json is NULL");
     app.shutdown().await;
@@ -1104,8 +1112,8 @@ async fn test_student_list_shared_has_score_false_when_pages_empty_array() {
         .unwrap();
     assert_eq!(r.status(), 200);
     let body: serde_json::Value = r.json().await.unwrap();
-    let items = body["accompaniments"].as_array().unwrap();
-    let item = items.iter().find(|i| i["id"].as_i64() == Some(acc_id))
+    let items = body["shared"].as_array().unwrap();
+    let item = items.iter().find(|i| i["accompaniment_id"].as_i64() == Some(acc_id))
         .expect("shared accompaniment should be present");
     assert_eq!(item["has_score"], false, "has_score should be false when page_blob_keys_json = '[]'");
     app.shutdown().await;
@@ -1132,13 +1140,14 @@ async fn test_student_list_shared_includes_wav_tokens() {
         .unwrap();
     assert_eq!(r.status(), 200);
     let body: serde_json::Value = r.json().await.unwrap();
-    let items = body["accompaniments"].as_array().unwrap();
-    let item = items.iter().find(|i| i["id"].as_i64() == Some(fx.asset_id))
+    let items = body["shared"].as_array().unwrap();
+    let item = items.iter().find(|i| i["accompaniment_id"].as_i64() == Some(fx.asset_id))
         .expect("shared accompaniment should be present");
     let variants = item["variants"].as_array().expect("should have variants");
     assert!(!variants.is_empty(), "should have at least one variant");
     let first = &variants[0];
-    assert!(first["token"].as_str().is_some(), "variant should include WAV media token");
+    assert!(first["variant_id"].as_i64().is_some(), "variant must include variant_id");
+    assert!(first["wav_token"].as_str().is_some(), "variant must include wav_token");
     app.shutdown().await;
 }
 
@@ -1182,7 +1191,7 @@ async fn test_student_list_shared_excludes_revoked_teacher_relationship() {
         .unwrap();
     assert_eq!(r.status(), 200);
     let body: serde_json::Value = r.json().await.unwrap();
-    let items = body["accompaniments"].as_array().unwrap();
+    let items = body["shared"].as_array().unwrap();
     assert!(items.is_empty(), "revoked relationship should exclude shared library");
     app.shutdown().await;
 }
@@ -1216,9 +1225,9 @@ async fn test_student_list_shared_excludes_deleted_accompaniment() {
         .unwrap();
     assert_eq!(r.status(), 200);
     let body: serde_json::Value = r.json().await.unwrap();
-    let items = body["accompaniments"].as_array().unwrap();
+    let items = body["shared"].as_array().unwrap();
     assert!(
-        items.iter().all(|i| i["id"].as_i64() != Some(fx.asset_id)),
+        items.iter().all(|i| i["accompaniment_id"].as_i64() != Some(fx.asset_id)),
         "deleted accompaniment should not appear in shared list"
     );
     app.shutdown().await;
@@ -1265,11 +1274,11 @@ async fn test_student_list_shared_excludes_deleted_variant() {
         .unwrap();
     assert_eq!(r.status(), 200);
     let body: serde_json::Value = r.json().await.unwrap();
-    let items = body["accompaniments"].as_array().unwrap();
-    let item = items.iter().find(|i| i["id"].as_i64() == Some(fx.asset_id))
+    let items = body["shared"].as_array().unwrap();
+    let item = items.iter().find(|i| i["accompaniment_id"].as_i64() == Some(fx.asset_id))
         .expect("accompaniment should appear in shared list");
     let variants = item["variants"].as_array().unwrap();
-    let variant_ids: Vec<i64> = variants.iter().filter_map(|v| v["id"].as_i64()).collect();
+    let variant_ids: Vec<i64> = variants.iter().filter_map(|v| v["variant_id"].as_i64()).collect();
     assert!(!variant_ids.contains(&fx.variant_id), "deleted variant must not appear in list");
     assert!(variant_ids.contains(&live_variant_id), "live variant must appear in list");
     assert_eq!(variants.len(), 1, "exactly one variant should be present");
@@ -1278,7 +1287,9 @@ async fn test_student_list_shared_excludes_deleted_variant() {
 
 #[tokio::test]
 async fn test_student_list_shared_ordering() {
-    // Shared list must be ordered by accompaniment id DESC (newest first).
+    // Shared list must be ordered by shared_at DESC.
+    // We seed fx_a (lower id) with a NEWER shared_at and fx_b (higher id) with an OLDER
+    // shared_at so id-DESC and shared_at-DESC orderings disagree. Only shared_at-DESC passes.
     let app = common::spawn_app().await;
     let _teacher_cookie = app.signup_teacher("t_ord@test.com", "room-ord").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-ord'")
@@ -1290,8 +1301,32 @@ async fn test_student_list_shared_ordering() {
     common::create_teacher_student_relationship(&app, teacher_id, sid).await;
     let fx_a = common::seed_accompaniment_asset(&app, teacher_id).await;
     let fx_b = common::seed_accompaniment_asset(&app, teacher_id).await;
-    seed_share(&app, teacher_id, sid, fx_a.asset_id).await;
-    seed_share(&app, teacher_id, sid, fx_b.asset_id).await;
+    // fx_b has a higher asset_id (seeded second). Give fx_b an OLDER shared_at and
+    // fx_a a NEWER shared_at so id-DESC would put fx_b first, but shared_at-DESC must
+    // put fx_a first.
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    sqlx::query(
+        "INSERT INTO accompaniment_shares (accompaniment_id, student_id, shared_by, shared_at)
+         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+    )
+    .bind(fx_b.asset_id)
+    .bind(sid)
+    .bind(teacher_id)
+    .bind(now - 100) // older
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO accompaniment_shares (accompaniment_id, student_id, shared_by, shared_at)
+         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+    )
+    .bind(fx_a.asset_id)
+    .bind(sid)
+    .bind(teacher_id)
+    .bind(now) // newer
+    .execute(&app.state.db)
+    .await
+    .unwrap();
     let r = app.client
         .get(app.url("/api/student/library/shared"))
         .header("cookie", format!("sb_student_session={cookie}"))
@@ -1300,13 +1335,13 @@ async fn test_student_list_shared_ordering() {
         .unwrap();
     assert_eq!(r.status(), 200);
     let body: serde_json::Value = r.json().await.unwrap();
-    let ids: Vec<i64> = body["accompaniments"].as_array().unwrap()
+    let ids: Vec<i64> = body["shared"].as_array().unwrap()
         .iter()
-        .filter_map(|i| i["id"].as_i64())
+        .filter_map(|i| i["accompaniment_id"].as_i64())
         .collect();
     let pos_a = ids.iter().position(|&id| id == fx_a.asset_id).expect("fx_a in list");
     let pos_b = ids.iter().position(|&id| id == fx_b.asset_id).expect("fx_b in list");
-    assert!(pos_b < pos_a, "newer accompaniment (higher id) must appear before older one");
+    assert!(pos_a < pos_b, "fx_a (newer shared_at) must appear before fx_b (older shared_at)");
     app.shutdown().await;
 }
 
@@ -1340,8 +1375,8 @@ async fn test_student_list_shared_accompaniment_zero_variants_included() {
         .unwrap();
     assert_eq!(r.status(), 200);
     let body: serde_json::Value = r.json().await.unwrap();
-    let items = body["accompaniments"].as_array().unwrap();
-    let item = items.iter().find(|i| i["id"].as_i64() == Some(acc_id))
+    let items = body["shared"].as_array().unwrap();
+    let item = items.iter().find(|i| i["accompaniment_id"].as_i64() == Some(acc_id))
         .expect("accompaniment with zero variants should still appear");
     let variants = item["variants"].as_array().expect("variants key should be present");
     assert_eq!(variants.len(), 0, "should have zero variants");
@@ -1397,8 +1432,8 @@ async fn test_student_list_shared_variant_cap_at_20() {
         .unwrap();
     assert_eq!(r.status(), 200);
     let body: serde_json::Value = r.json().await.unwrap();
-    let items = body["accompaniments"].as_array().unwrap();
-    let item = items.iter().find(|i| i["id"].as_i64() == Some(acc_id)).unwrap();
+    let items = body["shared"].as_array().unwrap();
+    let item = items.iter().find(|i| i["accompaniment_id"].as_i64() == Some(acc_id)).unwrap();
     let variants = item["variants"].as_array().unwrap();
     assert!(variants.len() <= 20, "should return at most 20 variants, got {}", variants.len());
     app.shutdown().await;
@@ -1443,11 +1478,11 @@ async fn test_student_list_shared_excludes_null_wav_blob_key_variant() {
         .unwrap();
     assert_eq!(r.status(), 200);
     let body: serde_json::Value = r.json().await.unwrap();
-    let items = body["accompaniments"].as_array().unwrap();
-    let item = items.iter().find(|i| i["id"].as_i64() == Some(acc_id)).unwrap();
+    let items = body["shared"].as_array().unwrap();
+    let item = items.iter().find(|i| i["accompaniment_id"].as_i64() == Some(acc_id)).unwrap();
     let variants = item["variants"].as_array().unwrap();
     assert!(
-        variants.iter().all(|v| v["id"].as_i64() != Some(var_id)),
+        variants.iter().all(|v| v["variant_id"].as_i64() != Some(var_id)),
         "variant with wav_blob_key = NULL must be excluded and receive no token"
     );
     app.shutdown().await;
@@ -1506,7 +1541,7 @@ async fn test_student_list_shared_accompaniment_cap_at_200() {
         .unwrap();
     assert_eq!(r.status(), 200);
     let body: serde_json::Value = r.json().await.unwrap();
-    let items = body["accompaniments"].as_array().unwrap();
+    let items = body["shared"].as_array().unwrap();
     assert!(items.len() <= 200, "should return at most 200 accompaniments, got {}", items.len());
     app.shutdown().await;
 }
@@ -1652,6 +1687,32 @@ async fn test_shared_accompaniment_token_revoked_teacher_404() {
 }
 
 #[tokio::test]
+async fn test_shared_accompaniment_token_non_integer_variant_id_400() {
+    let app = common::spawn_app().await;
+    let _teacher_cookie = app.signup_teacher("t_badvarid@test.com", "room-badvarid").await;
+    let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-badvarid'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let sid = common::create_student_account(&app, "badvarid@test.com", "BadVarId").await;
+    let cookie = common::issue_student_session(&app, sid).await;
+    common::create_teacher_student_relationship(&app, teacher_id, sid).await;
+    let fx = common::seed_accompaniment_asset(&app, teacher_id).await;
+    seed_share(&app, teacher_id, sid, fx.asset_id).await;
+    let r = app.client
+        .get(app.url(&format!(
+            "/api/student/library/shared/{}?variant_id=abc",
+            fx.asset_id
+        )))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400, "non-integer variant_id should return 400");
+    app.shutdown().await;
+}
+
+#[tokio::test]
 async fn test_shared_accompaniment_token_no_auth_401() {
     let app = common::spawn_app().await;
     let r = app.client
@@ -1676,6 +1737,7 @@ async fn test_shared_accompaniment_token_ttl_five_minutes() {
     common::create_teacher_student_relationship(&app, teacher_id, sid).await;
     let fx = common::seed_accompaniment_asset(&app, teacher_id).await;
     seed_share(&app, teacher_id, sid, fx.asset_id).await;
+    let before_issue = std::time::Instant::now();
     let r = app.client
         .get(app.url(&format!(
             "/api/student/library/shared/{}?variant_id={}",
@@ -1690,11 +1752,18 @@ async fn test_shared_accompaniment_token_ttl_five_minutes() {
         .as_str()
         .unwrap()
         .to_string();
-    // Verify token is stored and maps to the variant's wav_blob_key.
-    // Implementation must call issue_token with Duration::from_secs(300).
+    let after_issue = std::time::Instant::now();
+    // Verify token maps to the variant's wav_blob_key.
     let (stored_key, _no_cache) = app.state.media_tokens.get_entry(&token)
         .expect("token should be present in store immediately after issuance");
     assert_eq!(stored_key, fx.wav_blob_key, "token should map to the variant wav_blob_key");
+    // Assert TTL is approximately 300 s (5 minutes).
+    let expires_at = app.state.media_tokens.get_expires_at(&token)
+        .expect("expires_at must be present");
+    assert!(expires_at >= before_issue + std::time::Duration::from_secs(299),
+        "token must expire at least 299 s after issue request began");
+    assert!(expires_at <= after_issue + std::time::Duration::from_secs(301),
+        "token must expire at most 301 s after issue response was received");
     app.shutdown().await;
 }
 
@@ -2417,13 +2486,62 @@ async fn test_cleanup_already_null_blob_key_skipped() {
     app.shutdown().await;
 }
 
+/// BlobStore that always returns Err on delete — used to verify cleanup retains blob_key on failure.
+struct FailBlobStore;
+
+#[async_trait::async_trait]
+impl singing_bridge_server::blob::BlobStore for FailBlobStore {
+    async fn put(
+        &self,
+        _key: &str,
+        _data: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
+    ) -> singing_bridge_server::blob::Result<u64> {
+        Ok(0)
+    }
+    async fn get_bytes(&self, _key: &str) -> singing_bridge_server::blob::Result<bytes::Bytes> {
+        Err(singing_bridge_server::blob::BlobError::NotFound)
+    }
+    async fn get_url(
+        &self,
+        _key: &str,
+        _base_url: &url::Url,
+    ) -> singing_bridge_server::blob::Result<url::Url> {
+        Err(singing_bridge_server::blob::BlobError::NotFound)
+    }
+    async fn delete(&self, _key: &str) -> singing_bridge_server::blob::Result<()> {
+        Err(singing_bridge_server::blob::BlobError::Io(
+            std::io::Error::new(std::io::ErrorKind::Other, "simulated delete failure"),
+        ))
+    }
+}
+
 #[tokio::test]
 async fn test_cleanup_blob_delete_error_preserves_blob_key() {
-    // When blob.delete() returns Err(...), the blob_key must NOT be nulled
-    // so the cleanup cycle can retry on the next run.
-    // Requires a FailBlobStore that returns Err on delete; this is green-phase
-    // infrastructure. This stub ensures the test name and intent are in the suite.
-    todo!("requires FailBlobStore mock; implement alongside cleanup.rs in green phase");
+    // When blob.delete() returns Err, cleanup must NOT null blob_key so the cycle can retry.
+    let fail_blob = std::sync::Arc::new(FailBlobStore) as std::sync::Arc<dyn singing_bridge_server::blob::BlobStore>;
+    let app = common::spawn_app_with(common::TestOpts {
+        blob: Some(fail_blob),
+        ..Default::default()
+    })
+    .await;
+    let student_id = common::create_student_account(&app, "cfail@test.com", "CFail").await;
+    let blob_key = "fail-delete-blob";
+    let old_deleted = time::OffsetDateTime::now_utc().unix_timestamp() - 31 * 86_400;
+    let asset_id = insert_student_asset(&app.state.db, student_id, Some(blob_key), Some(old_deleted)).await;
+    run_one_cleanup_cycle(&app.state.db, &app.state.blob, 300).await.unwrap();
+    let (blob_key_after,): (Option<String>,) = sqlx::query_as(
+        "SELECT blob_key FROM student_assets WHERE id = $1",
+    )
+    .bind(asset_id)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        blob_key_after.as_deref(),
+        Some(blob_key),
+        "blob_key must not be nulled when blob.delete() returns Err"
+    );
+    app.shutdown().await;
 }
 
 #[tokio::test]

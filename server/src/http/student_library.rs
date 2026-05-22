@@ -5,8 +5,7 @@
 //       GET /api/student/library/shared/:accompaniment_id/token
 // Exports: post_student_upload, list_student_own, delete_student_own,
 //          get_student_own_token, list_student_shared, get_student_shared_token,
-//          detect_audio_magic, parse_wav_duration, parse_mp3_duration,
-//          STUDENT_UPLOAD_MAX_BYTES
+//          detect_audio_magic, parse_wav_duration, parse_mp3_duration
 // Depends: axum, sqlx, AppState, MediaTokenStore, student auth
 // Invariants: All endpoints require valid sb_student_session cookie.
 //             Content-Type header is ignored; magic bytes are the sole arbiter.
@@ -29,8 +28,6 @@ use serde::{Deserialize, Serialize};
 use crate::auth::student::{resolve_student_from_cookie, StudentAccountId};
 use crate::error::{AppError, Result};
 use crate::state::AppState;
-
-pub(crate) const STUDENT_UPLOAD_MAX_BYTES: usize = 100 * 1024 * 1024;
 
 const STUDENT_TOKEN_TTL: Duration = Duration::from_secs(300);
 
@@ -93,7 +90,7 @@ pub(crate) fn parse_mp3_duration(buf: &[u8]) -> Option<i32> {
     // Try TLEN in ID3v2 header.
     if buf.len() >= 10 && &buf[0..3] == b"ID3" {
         if let Some(ms) = parse_id3v2_tlen(buf) {
-            let secs = (ms / 1000).max(0);
+            let secs = (ms / 1000).min(i32::MAX as u64);
             return Some(secs as i32);
         }
     }
@@ -152,7 +149,7 @@ fn estimate_mp3_duration_from_bitrate(buf: &[u8]) -> Option<i32> {
             }
             let bitrate_bps = bitrate_kbps * 1000;
             let duration_s = (buf.len() as u64 * 8) / bitrate_bps as u64;
-            return Some(duration_s as i32);
+            return Some(duration_s.min(i32::MAX as u64) as i32);
         }
     }
     None
@@ -251,7 +248,7 @@ struct OwnAsset {
     file_size_bytes: i64,
     duration_s: Option<i32>,
     created_at: i64,
-    token: String,
+    media_token: String,
 }
 
 pub(crate) async fn list_student_own(
@@ -275,8 +272,8 @@ pub(crate) async fn list_student_own(
         .into_iter()
         .filter_map(|(id, title, mime_type, file_size_bytes, duration_s, created_at, blob_key_opt)| {
             let key = blob_key_opt?;
-            let token = state.media_tokens.insert(key, STUDENT_TOKEN_TTL, true);
-            Some(OwnAsset { id, title, mime_type, file_size_bytes, duration_s, created_at, token })
+            let media_token = state.media_tokens.insert(key, STUDENT_TOKEN_TTL, true);
+            Some(OwnAsset { id, title, mime_type, file_size_bytes, duration_s, created_at, media_token })
         })
         .collect();
 
@@ -356,18 +353,19 @@ pub(crate) async fn get_student_own_token(
 
 #[derive(Serialize)]
 struct SharedVariant {
-    id: i64,
+    variant_id: i64,
     label: String,
     tempo_pct: i32,
-    transpose_semitones: i32,
-    created_at: i64,
+    wav_token: String,
 }
 
 #[derive(Serialize)]
 struct SharedAccompaniment {
-    id: i64,
+    accompaniment_id: i64,
     title: String,
+    teacher_email: String,
     has_score: bool,
+    shared_at: i64,
     variants: Vec<SharedVariant>,
 }
 
@@ -378,25 +376,27 @@ pub(crate) async fn list_student_shared(
     let student_id = require_student_auth(&state, &headers).await?;
 
     // Fetch up to 200 accompaniments shared to this student via active teacher relationships.
-    let acc_rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
-        "SELECT a.id, a.title, a.page_blob_keys_json
+    // Ordered by shared_at DESC so most-recently shared items appear first.
+    let acc_rows: Vec<(i64, String, Option<String>, String, i64)> = sqlx::query_as(
+        "SELECT a.id, a.title, a.page_blob_keys_json, t.email, s.shared_at
          FROM accompaniment_shares s
          JOIN accompaniments a ON a.id = s.accompaniment_id
          JOIN teacher_students ts ON ts.teacher_id = s.shared_by
                                  AND ts.student_id = s.student_id
+         JOIN teachers t ON t.id = s.shared_by
          WHERE s.student_id = $1
            AND a.deleted_at IS NULL
            AND ts.status = 'active'
-         ORDER BY a.id DESC
+         ORDER BY s.shared_at DESC
          LIMIT 200",
     )
     .bind(student_id.0)
     .fetch_all(&state.db)
     .await?;
 
-    let mut accompaniments: Vec<SharedAccompaniment> = Vec::with_capacity(acc_rows.len());
+    let mut shared: Vec<SharedAccompaniment> = Vec::with_capacity(acc_rows.len());
 
-    for (acc_id, title, pages_json) in acc_rows {
+    for (acc_id, title, pages_json, teacher_email, shared_at) in acc_rows {
         let has_score = pages_json
             .as_deref()
             .map(|s| {
@@ -406,8 +406,8 @@ pub(crate) async fn list_student_shared(
             })
             .unwrap_or(false);
 
-        let variant_rows: Vec<(i64, String, i32, i32, i64)> = sqlx::query_as(
-            "SELECT id, label, tempo_pct, transpose_semitones, created_at
+        let variant_rows: Vec<(i64, Option<String>, String, i32, i32)> = sqlx::query_as(
+            "SELECT id, wav_blob_key, label, tempo_pct, transpose_semitones
              FROM accompaniment_variants
              WHERE accompaniment_id = $1
                AND deleted_at IS NULL
@@ -419,24 +419,29 @@ pub(crate) async fn list_student_shared(
         .fetch_all(&state.db)
         .await?;
 
-        let variants = variant_rows
+        let variants: Vec<SharedVariant> = variant_rows
             .into_iter()
-            .map(|(id, label, tempo_pct, transpose_semitones, created_at)| SharedVariant {
-                id,
-                label,
-                tempo_pct,
-                transpose_semitones,
-                created_at,
+            .filter_map(|(id, wav_blob_key_opt, label, tempo_pct, _transpose_semitones)| {
+                let wav_blob_key = wav_blob_key_opt?;
+                let wav_token = state.media_tokens.insert(wav_blob_key, STUDENT_TOKEN_TTL, true);
+                Some(SharedVariant { variant_id: id, label, tempo_pct, wav_token })
             })
             .collect();
 
-        accompaniments.push(SharedAccompaniment { id: acc_id, title, has_score, variants });
+        shared.push(SharedAccompaniment {
+            accompaniment_id: acc_id,
+            title,
+            teacher_email,
+            has_score,
+            shared_at,
+            variants,
+        });
     }
 
     Ok((
         StatusCode::OK,
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
-        Json(serde_json::json!({ "accompaniments": accompaniments })),
+        Json(serde_json::json!({ "shared": shared })),
     ).into_response())
 }
 

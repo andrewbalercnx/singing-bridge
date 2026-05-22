@@ -47,6 +47,7 @@ use crate::state::AppState;
 pub fn router(state: Arc<AppState>) -> Router {
     let dev = state.config.dev;
     let upload_max = state.config.accomp_upload_max_bytes as usize;
+    let student_upload_max = state.config.student_upload_max_bytes as usize;
     #[allow(unused_mut)]
     let mut r = Router::new()
         .route("/signup", get(login::get_signup_form))
@@ -117,7 +118,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         // Student personal library
         .route("/api/student/library/upload",
             post(student_library::post_student_upload)
-                .layer(DefaultBodyLimit::max(student_library::STUDENT_UPLOAD_MAX_BYTES)))
+                .layer(DefaultBodyLimit::max(student_upload_max)))
         .route("/api/student/library/own",
             get(student_library::list_student_own))
         .route("/api/student/library/own/:id",

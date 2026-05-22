@@ -122,6 +122,9 @@ pub struct TestOpts {
     /// Use a small value in tests that need to exercise the size-limit gate without
     /// actually sending large bodies.
     pub accomp_upload_max_bytes: Option<u64>,
+    /// Override student library upload cap (default: 100 MB).
+    /// Use a small value in tests that need to exercise the student upload size-limit gate.
+    pub student_upload_max_bytes: Option<u64>,
     /// Override OMR worker poll interval (ms). Default 5 ms in tests that need worker to tick fast.
     pub omr_poll_interval_ms: Option<u64>,
     /// Override OMR reaper timeout (ms). Default 200 ms in reaper boundary tests.
@@ -147,6 +150,7 @@ impl Default for TestOpts {
             test_peer_script: Some("echo".to_string()),
             test_peer: None,
             accomp_upload_max_bytes: None,
+            student_upload_max_bytes: None,
             omr_poll_interval_ms: None,
             omr_running_timeout_ms: None,
             trust_forwarded_for: false,
@@ -326,6 +330,9 @@ pub async fn spawn_app_with(opts: TestOpts) -> TestApp {
     }
     if let Some(cap) = opts.accomp_upload_max_bytes {
         config.accomp_upload_max_bytes = cap;
+    }
+    if let Some(cap) = opts.student_upload_max_bytes {
+        config.student_upload_max_bytes = cap;
     }
     if let Some(ms) = opts.omr_poll_interval_ms {
         config.omr_poll_interval_ms = ms;

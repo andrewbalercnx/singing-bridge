@@ -1325,7 +1325,7 @@ proactively from the dashboard — without needing to be mid-lesson.
 - No regressions to existing library upload, OMR trigger, variant management, or
   lobby-inline invite flows
 
-**Status:** PENDING
+**Status:** COMPLETE
 
 ---
 

@@ -11,6 +11,28 @@
 > **Commit:** `<sha>`
 > ```
 
+## Sprint 35: Student Portal — Teacher Share UI & Student Management Dashboard — 2026-05-22
+
+**Files changed:**
+- `server/src/auth/student_invite.rs` — generalised `issue_invite` to accept `impl sqlx::Executor` (pool or tx)
+- `server/src/http/library.rs` — `share_count` via LEFT JOIN on `accompaniment_shares` + `teacher_students` (active only; owner-invariant enforced)
+- `server/src/http/teacher_invite.rs` — `post_resend_invitation` (atomic tx); `delete_invitation` (cancel); `post_revoke_student` now deletes `accompaniment_shares` in same tx
+- `server/src/http/mod.rs` — resend + cancel invitation routes wired
+- `server/src/error.rs` — `InvalidMime`, `TitleEmpty`, `TitleTooLong` codes normalised to lowercase snake_case
+- `server/src/http/student_library.rs` — `extract_upload_title` uses `TitleEmpty`/`TitleTooLong`
+- `server/tests/http_library.rs` — 4 share_count integration tests
+- `server/tests/http_teacher_invite.rs` — 11 resend/cancel/cross-teacher/mailer-failure integration tests
+- `server/tests/common/mod.rs` — `FailingMailer` test double; `build_failing_app`
+- `web/assets/library.js` — share button/badge/modal (`_buildShareControls`, `_renderShareCheckboxes`, `openShareModal`, `saveShareModal`, `_executeSaveDiff`, `initShareModal`, `_resetShareModal`)
+- `web/assets/dashboard.js` — invite button; pending invitation rows with resend/cancel
+- `web/library.html` — share modal HTML
+- `web/assets/tests/library.test.js` — 19 share-modal JS tests
+- `web/assets/tests/dashboard.test.js` — 13 dashboard JS tests
+
+**Commit:** `65328e3`
+
+---
+
 ## Sprint 36: Student Portal — Library Page — 2026-05-22
 
 **Files changed:**

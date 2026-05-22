@@ -1,6 +1,6 @@
 # File: sidecar/Dockerfile
 # Purpose: Production sidecar image — Python 3.12 + FluidSynth + Audiveris + ghostscript.
-# Last updated: Sprint 21 (2026-04-26) -- dpkg-deb --extract + manual symlink; fixes audiveris missing from PATH
+# Last updated: Sprint 33 (2026-05-22) -- gunicorn timeout 300→960s (must exceed Audiveris 900s subprocess timeout)
 
 FROM python:3.12-slim
 
@@ -43,4 +43,4 @@ ENV PYTHONUNBUFFERED=1
 
 EXPOSE 5050
 
-CMD ["gunicorn", "--bind", "0.0.0.0:5050", "--workers", "2", "--timeout", "300", "--access-logfile", "-", "app:app"]
+CMD ["gunicorn", "--bind", "0.0.0.0:5050", "--workers", "2", "--timeout", "960", "--access-logfile", "-", "app:app"]

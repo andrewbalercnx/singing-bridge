@@ -9,7 +9,7 @@
 //             reap_stuck caps at 10 rows per call; uses FOR UPDATE SKIP LOCKED on subquery.
 //             Timeout uses millisecond intervals: $1::bigint * INTERVAL '1 millisecond'.
 //             run_omr_worker loops forever; errors are logged and retried, never panic.
-// Last updated: Sprint 33 (2026-05-22) -- reaper re-queues stuck jobs instead of failing them
+// Last updated: Sprint 33 (2026-05-22) -- tracing::warn on all failure paths; reaper re-queues stuck jobs
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -124,12 +124,17 @@ async fn run_omr_inner(state: &AppState, asset_id: i64) -> Result<Outcome> {
     let omr = match state.sidecar.omr(pdf).await {
         Ok(r) => r,
         Err(AppError::SidecarBadInput(msg)) if msg.contains("OMR_BUSY") => {
+            tracing::info!(asset_id, "omr_worker: sidecar busy; job will retry");
             return Ok(Outcome::Failed { error: "sidecar busy — please retry".into() });
         }
         Err(AppError::SidecarUnavailable) => {
+            tracing::warn!(asset_id, "omr_worker: sidecar unavailable");
             return Ok(Outcome::Failed { error: "audiveris unavailable".into() });
         }
-        Err(e) => return Ok(Outcome::Failed { error: e.to_string() }),
+        Err(e) => {
+            tracing::warn!(asset_id, error = %e, "omr_worker: sidecar returned error");
+            return Ok(Outcome::Failed { error: e.to_string() });
+        }
     };
 
     tracing::info!(asset_id, parts = omr.parts.len(), "omr_worker: omr complete");
@@ -209,6 +214,7 @@ pub async fn finalize(state: &AppState, asset_id: i64, outcome: Outcome) -> Resu
         }
         Outcome::Failed { error } => {
             let sanitized = sanitize_error(&error);
+            tracing::warn!(asset_id, error = %sanitized, "omr_worker: job failed");
             sqlx::query(
                 "UPDATE accompaniments
                     SET omr_state      = 'failed',

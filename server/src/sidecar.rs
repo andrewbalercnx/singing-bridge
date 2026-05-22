@@ -9,7 +9,7 @@
 //             All other sidecar error codes → SidecarBadInput (surfaces as 422).
 //             ZIP response from /rasterise is unzipped here; caller receives Vec<(filename, bytes)>.
 //             /omr response includes parts + bar_coords so Audiveris runs exactly once per PDF.
-// Last updated: Sprint 32a (2026-05-21) -- 600s per-request timeout for /omr; send_err distinguishes timeout from connection failure
+// Last updated: Sprint 33 (2026-05-22) -- 1000s /omr timeout (tracks 900s Audiveris); OMR_TIMEOUT logged as warn in map_code
 
 use std::time::Duration;
 
@@ -143,6 +143,10 @@ impl SidecarClient {
     fn map_code(code: &str, message: &str) -> AppError {
         match code {
             "AUDIVERIS_MISSING" | "FLUIDSYNTH_MISSING" | "VEROVIO_MISSING" => AppError::SidecarUnavailable,
+            "OMR_TIMEOUT" => {
+                tracing::warn!(message, "sidecar: audiveris timed out");
+                AppError::SidecarBadInput(message.to_string().into())
+            }
             _ => AppError::SidecarBadInput(message.to_string().into()),
         }
     }
@@ -170,11 +174,11 @@ impl SidecarClient {
             .part("pdf", reqwest::multipart::Part::bytes(pdf.to_vec()).file_name("input.pdf"));
 
         // OMR can take several minutes on complex scores; override the global 180s timeout.
-        // Must be longer than AUDIVERIS_TIMEOUT_SECS (480s default) + network margin.
+        // Must be longer than AUDIVERIS_TIMEOUT_SECS (900s default) + network margin.
         let resp = self
             .client
             .post(self.url("/omr"))
-            .timeout(Duration::from_secs(600))
+            .timeout(Duration::from_secs(1000))
             .header("Authorization", self.auth())
             .multipart(form)
             .send()

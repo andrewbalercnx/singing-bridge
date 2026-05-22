@@ -22,7 +22,7 @@ Invariants & gotchas:
   - Long-running (tens of seconds per page). Caller should not block
     the request thread on this for production.
 
-Last updated: Sprint 32a (2026-05-21) -- 480s Audiveris subprocess timeout; AUDIVERIS_TIMEOUT_SECS env override
+Last updated: Sprint 33 (2026-05-22) -- increase default timeout 480→900s; OMR_TIMEOUT error code for timeouts
 """
 from __future__ import annotations
 
@@ -126,7 +126,7 @@ def _downsample_pdf(pdf_path: Path, out_dir: Path) -> Path:
     return out_path
 
 
-_AUDIVERIS_TIMEOUT = int(os.environ.get("AUDIVERIS_TIMEOUT_SECS", "480"))
+_AUDIVERIS_TIMEOUT = int(os.environ.get("AUDIVERIS_TIMEOUT_SECS", "900"))
 
 
 def _run_audiveris(cmd: str, pdf_path: Path, out_dir: Path) -> None:

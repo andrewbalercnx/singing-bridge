@@ -14,7 +14,7 @@ Invariants: Every non-/healthz endpoint requires Authorization: Bearer <SIDECAR_
             saturated they return 503/OMR_BUSY so the server can surface the
             "Sheet music tools unavailable" banner instead of queuing requests
             that would exhaust JVM heap.
-Last updated: Sprint 27 (2026-05-21) -- SIDECAR_OMR_CONCURRENCY semaphore on /omr + /bar-coords
+Last updated: Sprint 33 (2026-05-22) -- OMR_TIMEOUT error code distinguishes timeout from other OMR failures
 """
 from __future__ import annotations
 
@@ -236,8 +236,12 @@ def omr():
             app.logger.error("Audiveris stderr: %s", detail)
             return error_resp("OMR_FAILED", f"Audiveris exit {e.returncode}: {detail}", 422)
         except RuntimeError as e:
-            app.logger.error("OMR runtime error: %s", e)
-            return error_resp("OMR_FAILED", str(e), 422)
+            err_str = str(e)
+            if "timed out" in err_str.lower():
+                app.logger.error("OMR timeout: %s", err_str)
+                return error_resp("OMR_TIMEOUT", err_str, 422)
+            app.logger.error("OMR runtime error: %s", err_str)
+            return error_resp("OMR_FAILED", err_str, 422)
 
         musicxml_bytes = xml_path.read_bytes()
         page_count = _count_pdf_pages(pdf_path)

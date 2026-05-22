@@ -19,7 +19,7 @@ Exports:
   - find_untracked_source_files, preflight_code_review,
     PreflightResult -- Sprint 2 pre-flight check surface
 
-Last updated: Sprint 33 (2026-05-22) -- sort test files first in source_files selection to ensure compressed rendering activates before 15-file cap
+Last updated: Sprint 33 (2026-05-22) -- TDD tests review type: red-phase gate, test runner, Red Phase Report in source_files selection to ensure compressed rendering activates before 15-file cap
 
 Council of Experts review system for pair programming workflow.
 
@@ -1038,6 +1038,258 @@ def _render_test_file_compressed(
     return summary
 
 
+# ---------------------------------------------------------------------------
+# TDD Red Phase: test runner, name extraction, gate report
+# ---------------------------------------------------------------------------
+
+def _detect_test_commands(
+    changed_files: list[str], repo_root: Path,
+) -> list[tuple[str, list[str]]]:
+    """Return (runner_name, command_argv) pairs for changed file types.
+
+    Detects Rust (cargo), Python (pytest), without executing anything.
+    Commands run from repo_root.
+    """
+    commands: list[tuple[str, list[str]]] = []
+    has_rust = any(f.endswith(".rs") for f in changed_files)
+    has_python = any(f.endswith(".py") for f in changed_files)
+    if has_rust and (repo_root / "Cargo.toml").exists():
+        commands.append(("cargo", ["cargo", "test", "--no-fail-fast"]))
+    if has_python:
+        commands.append(("pytest", ["python3", "-m", "pytest", "-v", "--tb=short"]))
+    return commands
+
+
+def _extract_new_test_names(sprint: str, repo_root: Path) -> dict[str, set[str]]:
+    """Return {file_path: {test_fn_name, ...}} for tests added in this sprint.
+
+    Parses the git diff from the sprint base SHA to HEAD. Recognises:
+    - Rust: lines preceded by ``#[test]`` / ``#[tokio::test]`` in added context
+    - Python: ``def test_*`` in added lines (self-annotating)
+    """
+    base_sha = _get_sprint_base_sha(sprint, repo_root)
+    if not base_sha:
+        return {}
+    result = subprocess.run(
+        ["git", "diff", f"{base_sha}..HEAD", "--unified=0"],
+        capture_output=True, text=True, cwd=str(repo_root),
+    )
+    if result.returncode != 0:
+        return {}
+
+    names_by_file: dict[str, set[str]] = {}
+    current_file = ""
+    prev_test_attr = False  # Rust: saw #[test] on an added line
+
+    for line in result.stdout.splitlines():
+        if line.startswith("+++ b/"):
+            current_file = line[6:]
+            prev_test_attr = False
+            continue
+        if not line.startswith("+") or line.startswith("+++"):
+            # Context / removed lines reset Rust attribute state
+            if not line.startswith("-"):
+                prev_test_attr = False
+            continue
+
+        added = line[1:]  # strip leading +
+
+        # Rust: track test attribute on preceding added line
+        if re.search(r"#\[(?:tokio::)?test\]", added):
+            prev_test_attr = True
+            continue
+
+        # Rust: function definition — emit if we saw a test attribute
+        if current_file.endswith(".rs"):
+            m = re.match(r"\s*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*\(", added)
+            if m:
+                if prev_test_attr:
+                    names_by_file.setdefault(current_file, set()).add(m.group(1))
+                prev_test_attr = False
+                continue
+
+        # Python: self-annotating test functions
+        if current_file.endswith(".py"):
+            m = re.match(r"\s*(?:async\s+)?def\s+(test_\w+)\s*\(", added)
+            if m:
+                names_by_file.setdefault(current_file, set()).add(m.group(1))
+                continue
+
+        # Any non-blank, non-attribute line resets Rust state
+        if added.strip():
+            prev_test_attr = False
+
+    return names_by_file
+
+
+def _run_and_parse_tests(
+    commands: list[tuple[str, list[str]]], repo_root: Path, timeout: int = 300,
+) -> dict:
+    """Run each test command and parse pass/fail test names from stdout+stderr.
+
+    Returns:
+        passed  — set of test function names that passed
+        failed  — set of test function names that failed
+        output  — concatenated runner output (capped for embedding)
+        ok      — True if all commands exited 0
+    """
+    all_passed: set[str] = set()
+    all_failed: set[str] = set()
+    output_parts: list[str] = []
+    all_ok = True
+
+    for runner_name, cmd in commands:
+        try:
+            result = subprocess.run(
+                cmd, capture_output=True, text=True,
+                cwd=str(repo_root), timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            output_parts.append(f"[{runner_name}] TIMEOUT after {timeout}s")
+            all_ok = False
+            continue
+        except FileNotFoundError:
+            output_parts.append(f"[{runner_name}] command not found: {cmd[0]}")
+            continue
+
+        combined = result.stdout + result.stderr
+        cap = 4000
+        snippet = combined[:cap] + (f"\n... [{len(combined)-cap} chars truncated]" if len(combined) > cap else "")
+        output_parts.append(f"=== {runner_name} ===\n{snippet}")
+
+        if result.returncode != 0:
+            all_ok = False
+
+        if runner_name == "cargo":
+            # "test module::path::fn_name ... ok" / "... FAILED"
+            for m in re.finditer(
+                r"^test\s+(?:\S+::)*(\w+)\s+\.\.\.\s+(ok|FAILED)", combined, re.MULTILINE
+            ):
+                (all_passed if m.group(2) == "ok" else all_failed).add(m.group(1))
+
+        elif runner_name == "pytest":
+            # "path/file.py::test_fn PASSED" / "FAILED" / "ERROR"
+            for m in re.finditer(r"::(test_\w+)\s+(PASSED|FAILED|ERROR)", combined, re.MULTILINE):
+                (all_passed if m.group(2) == "PASSED" else all_failed).add(m.group(1))
+
+    return {
+        "passed": all_passed,
+        "failed": all_failed,
+        "output": "\n\n".join(output_parts),
+        "ok": all_ok,
+    }
+
+
+def _build_red_phase_report(
+    new_names_by_file: dict[str, set[str]],
+    test_results: dict,
+) -> tuple[str, bool]:
+    """Format the Red Phase Report and return (report_markdown, gate_violated).
+
+    gate_violated is True when any newly-added test is passing before
+    implementation exists — the canonical TDD violation.
+    """
+    passed = test_results["passed"]
+    failed = test_results["failed"]
+    raw_output = test_results["output"]
+
+    all_new: set[str] = {n for ns in new_names_by_file.values() for n in ns}
+    new_passing = all_new & passed   # TDD violations
+    new_failing = all_new & failed   # correctly red
+    new_unknown = all_new - passed - failed  # not seen in output
+    existing_failing = failed - all_new     # regressions
+
+    gate_violated = bool(new_passing)
+
+    lines: list[str] = ["### Red Phase Report (TDD Gate)", ""]
+
+    if not all_new:
+        lines.append(
+            "**No new test names detected from the diff.** Either no test files "
+            "changed, or function names could not be parsed. Review the test files "
+            "manually and verify they fail against the sprint base commit."
+        )
+    elif gate_violated:
+        lines += [
+            "**TDD GATE: VIOLATED** ❌",
+            "",
+            "The following new tests **pass** before any implementation exists.",
+            "Each is an automatic [High] finding. Likely causes: test assertion is",
+            "vacuously true, implementation was already present, or test function",
+            "name duplicates an existing passing test.",
+            "",
+        ]
+        for name in sorted(new_passing):
+            src = next((f for f, ns in new_names_by_file.items() if name in ns), "?")
+            lines.append(f"- `{name}` ({src}) — **PASSING** ❌")
+    else:
+        lines.append(
+            f"**TDD GATE: PASS** ✓  "
+            f"All {len(new_failing)} detected new tests are red (failing)."
+        )
+
+    if new_failing:
+        lines += ["", "Confirmed red (failing correctly):"]
+        for name in sorted(new_failing):
+            lines.append(f"  - `{name}` ✓")
+
+    if new_unknown:
+        lines += [
+            "",
+            "Not matched in test output (different module path, or runner not invoked):",
+        ]
+        for name in sorted(new_unknown):
+            lines.append(f"  - `{name}` ⚠")
+
+    if existing_failing:
+        lines += ["", f"**Existing tests failing (regression): {len(existing_failing)}**"]
+        for name in sorted(existing_failing)[:10]:
+            lines.append(f"  - `{name}`")
+        if len(existing_failing) > 10:
+            lines.append(f"  ... and {len(existing_failing) - 10} more")
+
+    lines += ["", "**Raw test output:**", "```", raw_output or "(none)", "```"]
+    return "\n".join(lines), gate_violated
+
+
+def gather_test_materials(sprint: str, repo_root: Path, red_report: str) -> str:
+    """Gather materials for a TDD tests review (red phase).
+
+    Differs from gather_code_materials: renders only test files, puts the
+    Red Phase Report first, and caps at 10 test files (compressed rendering).
+    """
+    sections: list[str] = [red_report]
+
+    # Plan file (Test Strategy section is the specification)
+    plan_file = repo_root / f"PLAN_Sprint{sprint}.md"
+    if plan_file.exists():
+        content = read_file_safe(plan_file, max_lines=250)
+        sections.append(
+            f"### {plan_file.name} (approved plan — Test Strategy is the primary spec)\n"
+            f"```\n{content}\n```"
+        )
+
+    changed_files = get_changed_files(sprint=sprint, repo_root=repo_root)
+    test_files = sorted(
+        [f for f in changed_files if _is_test_file(f)],
+        key=lambda f: f,
+    )
+
+    if test_files:
+        sections.insert(1, "### Changed Test Files\n" + "\n".join(f"- {f}" for f in test_files))
+
+    db_path = repo_root / ".claude" / "codebase.db"
+    db_path_arg = db_path if db_path.exists() else None
+    for f in test_files[:10]:
+        sections.append(_render_source_file(f, repo_root, sprint=sprint, db_path=db_path_arg))
+
+    codegraph_context = _generate_codegraph_context(test_files, repo_root)
+    if codegraph_context:
+        sections.append(codegraph_context)
+
+    return "\n\n".join(sections)
+
+
 def _render_source_file(path: str, repo_root: Path, sprint: str | None = None,
                         db_path: Path | None = None) -> str:
     """Render one source file for reviewers.
@@ -1337,7 +1589,12 @@ def build_council_prompt(
     role = member["role"]
     label = member["label"]
     lens = member["lens"]
-    review_type_label = "plan" if review_type == "plan" else "code implementation"
+    if review_type == "plan":
+        review_type_label = "plan"
+    elif review_type == "tests":
+        review_type_label = "test suite (TDD red phase — implementation does not yet exist)"
+    else:
+        review_type_label = "code implementation"
 
     system_prompt = f"""You are {label} on a review council for a pair programming workflow.
 
@@ -1371,7 +1628,12 @@ def build_consolidator_prompt(
     prior_wontfix_section: str | None = None,
 ) -> tuple[str, str]:
     """Build system + user prompts for the consolidator."""
-    review_type_cap = "Plan" if review_type == "plan" else "Code"
+    if review_type == "plan":
+        review_type_cap = "Plan"
+    elif review_type == "tests":
+        review_type_cap = "Tests (TDD Red Phase)"
+    else:
+        review_type_cap = "Code"
 
     review_sections = []
     for role, review_text in council_reviews.items():
@@ -1774,7 +2036,12 @@ def fallback_consolidation(
     sprint: str, title: str, round_num: int, review_type: str,
 ) -> str:
     """Produce a synthetic review from raw council outputs when consolidator fails."""
-    review_type_cap = "Plan" if review_type == "plan" else "Code"
+    if review_type == "plan":
+        review_type_cap = "Plan"
+    elif review_type == "tests":
+        review_type_cap = "Tests (TDD Red Phase)"
+    else:
+        review_type_cap = "Code"
     has_high = any("[High]" in r for r in council_reviews.values())
     verdict = "CHANGES_REQUESTED" if has_high else "APPROVED"
     successful_count = sum(1 for r in council_reviews.values() if "UNAVAILABLE" not in r)
@@ -2206,8 +2473,8 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         description="Council of Experts review driver (plan or code).",
     )
     parser.add_argument(
-        "review_type", choices=["plan", "code"],
-        help="Review an implementation plan or the code changes.",
+        "review_type", choices=["plan", "code", "tests"],
+        help="Review an implementation plan, the code changes, or (TDD) the test suite before implementation.",
     )
     parser.add_argument(
         "sprint", type=_numeric_sprint,
@@ -2267,6 +2534,12 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
             "(e.g. --prior-sprint-wontfix 25)."
         ),
     )
+    parser.add_argument(
+        "--tdd-allow-green", action="store_true",
+        help="(tests review only) suppress the TDD gate warning when new tests "
+             "pass before implementation. Use when a test intentionally covers "
+             "already-correct existing behaviour.",
+    )
     return parser.parse_args(argv)
 
 
@@ -2290,9 +2563,25 @@ def _resolve_routed_lenses(
         if args.lenses or args.auto_lenses or args.allow_no_security:
             raise LensArgError(
                 "--lenses / --auto-lenses / --allow-no-security are "
-                "only valid for code reviews"
+                "only valid for code and tests reviews"
             )
         return None, False
+
+    if args.review_type == "tests":
+        # Security is not applicable to test-only code; no enforcement needed.
+        # Default when no routing flags: all members with "tests" in their phases
+        # (configured in council-config.json — typically test_quality, code_quality,
+        # domain). --lenses narrows further; --allow-no-security is unnecessary.
+        if args.allow_no_security:
+            raise LensArgError(
+                "--allow-no-security is not needed for tests reviews "
+                "(security lens is not active in the tests phase)"
+            )
+        valid = _known_lens_roles(config)
+        if args.lenses is not None:
+            lenses = parse_lenses_arg(args.lenses, valid)
+            return lenses, False
+        return None, False  # no routing — phases config filters to non-security members
 
     valid = _known_lens_roles(config)
     lenses: set[str] | None = None
@@ -2491,11 +2780,14 @@ def _gather_materials(
     review_type: str, sprint: str, repo_root: Path,
     *,
     preflight_banner: str, allow_untracked: bool,
+    red_report: str = "",
 ) -> str:
     """Gather + redact materials for the chosen review_type."""
     print("  Gathering materials...")
     if review_type == "plan":
         materials = gather_plan_materials(sprint, repo_root)
+    elif review_type == "tests":
+        materials = gather_test_materials(sprint, repo_root, red_report)
     else:
         materials = gather_code_materials(
             sprint, repo_root,
@@ -2663,12 +2955,42 @@ def main():
     ).stdout.strip() or ".")
 
     preflight_banner = ""
-    if review_type == "code":
+    red_report = ""
+    if review_type in ("code", "tests"):
         pf = preflight_code_review(repo_root, ns.allow_untracked)
         if not pf.ok:
             print(pf.reject_message, file=sys.stderr)
             sys.exit(4)
         preflight_banner = pf.banner
+
+    if review_type == "tests":
+        print("  Running test suite for TDD red-phase verification...")
+        changed_files = get_changed_files(sprint=sprint, repo_root=repo_root)
+        test_cmds = _detect_test_commands(changed_files, repo_root)
+        if not test_cmds:
+            print(
+                "  WARNING: no test runners detected from changed files. "
+                "Red Phase Report will note this.",
+                file=sys.stderr,
+            )
+        new_names = _extract_new_test_names(sprint, repo_root)
+        test_results = _run_and_parse_tests(test_cmds, repo_root)
+        red_report, gate_violated = _build_red_phase_report(new_names, test_results)
+        if gate_violated and not getattr(ns, "tdd_allow_green", False):
+            print(file=sys.stderr)
+            print(
+                "  TDD GATE: New tests are passing before implementation exists.",
+                file=sys.stderr,
+            )
+            print(
+                "  Violations are included as [High] findings in the review.",
+                file=sys.stderr,
+            )
+            print(
+                "  Use --tdd-allow-green to suppress this warning.",
+                file=sys.stderr,
+            )
+            print(file=sys.stderr)
 
     ensure_api_keys_from_profile()
 
@@ -2714,6 +3036,7 @@ def main():
         review_type, sprint, repo_root,
         preflight_banner=preflight_banner,
         allow_untracked=ns.allow_untracked,
+        red_report=red_report,
     )
 
     # Read findings tracker (needed by both council members and consolidator)
@@ -2882,7 +3205,12 @@ def main():
         print(f"  ERROR: Quorum not met ({successful} < {QUORUM_THRESHOLD}). Aborting.", file=sys.stderr)
         sys.exit(1)
 
-    max_rounds_key = "max_plan_rounds" if review_type == "plan" else "max_code_rounds"
+    if review_type == "plan":
+        max_rounds_key = "max_plan_rounds"
+    elif review_type == "tests":
+        max_rounds_key = "max_tests_rounds"
+    else:
+        max_rounds_key = "max_code_rounds"
     max_rounds = config["council"].get(max_rounds_key, 8)
     if getattr(ns, "max_rounds", None) is not None:
         max_rounds = ns.max_rounds

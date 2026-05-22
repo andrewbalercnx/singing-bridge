@@ -1,30 +1,12 @@
 # singing-bridge — Claude Code Instructions
 
-> Filled in by `scripts/bootstrap.py`. Replace `singing-bridge`,
-> `Allow two remote users to enter a video conference that supports low latency audio`, and any other placeholders. This top block is
-> descriptive; the rest is the working convention.
-
-> **Developing the template itself?** You're likely in the
-> `claude-council-dev` dev-container. See
-> `Documentation/DEV_CONTAINER.md` for the split-repo model.
-
 ## Project overview
 
-**MVP outcome:** Allow two remote users to enter a video conference that supports low latency audio
+**Product:** Browser-based high-fidelity audio/video tool for singing lessons. A teacher holds a persistent, magic-link–authenticated room at a stable URL (`/teach/<slug>`). Students visit, enter an email, wait in a lobby, and are admitted one at a time into a bidirectional full-fidelity A/V session. The teacher can play accompaniment tracks (PDF → OMR → MIDI → WAV pipeline), record sessions, and chat with students.
 
-**Stack:** rust
+**Stack:** Rust (axum server, WebSocket signalling, PostgreSQL via sqlx) · Python sidecar (Flask, Audiveris OMR, FluidSynth synthesis) · JavaScript/HTML frontend (no bundler)
 
-This project uses the **standard** install profile. Re-run `python3 scripts/bootstrap.py --profile <other>` to change it.
-
-## Install profile
-
-Profiles gate which components ship: `minimal` (headers + codegraph
-only), `standard` (adds council, skills, guardrails, compaction
-hints, findings archive), `full` (adds digest + metrics-digest).
-
-Source of truth: `scripts/bootstrap/profiles.json`. Current profile:
-`.claude/project-profile`. Consumer API: `scripts/profile.py`
-(`is_enabled(component)`).
+**Production:** `singing.rcnx.io` — Azure Container Apps (Rust server) + Azure Blob Storage + shared Azure PostgreSQL + Cloudflare (DNS/TLS/CDN/email)
 
 ## Knowledge base
 
@@ -81,7 +63,7 @@ When the user says "Sprint N":
    plans. If any answer is absent or unclear, **stop and ask the
    human** before proceeding. Do not infer or invent answers.
 3. `python3 scripts/index-codebase.py --incremental`.
-4. `python3 scripts/index-codebase.py --context-for <key files>`.
+4. Use `codegraph_context_for` MCP tool on the key files identified in step 1.
 5. Draft `PLAN_Sprint<N>.md` with: **User Outcome section
    (MANDATORY — see below)**; problem statement + spec refs;
    Current State from codegraph; proposed solution with alternatives;
@@ -95,6 +77,42 @@ When the user says "Sprint N":
    `./scripts/council-review.py code <N> "<title>"`.
    (Use `--allow-untracked` only for pre-commit approach-review.)
 9. On APPROVED, archive: `./scripts/archive-plan.sh <N> "<title>"`.
+
+### "Sprint N (TDD)"
+
+When the sprint entry in `SPRINTS.md` has `tdd: true`, use the
+TDD flow instead of standard step 8:
+
+8a. **Write failing tests only.** No implementation. Commit.
+    Every test introduced must be red (failing) before you proceed.
+
+8b. **Tests council review:**
+    `./scripts/council-review.py tests <N> "<title>"`
+    The script runs the test suite automatically before calling
+    reviewers. The Red Phase Report is included in materials.
+    **Gate:** any new test that passes before implementation is a
+    [High] finding. Any existing test that now fails is a [High]
+    regression finding. Iterate until `APPROVED`.
+
+8c. **Write implementation (green phase).** Commit.
+    Every test introduced in 8a must now pass.
+
+8d. **Code council review** (standard):
+    `./scripts/council-review.py code <N> "<title>"`
+    Reviewers see both tests and implementation in the diff.
+    test_quality verifies all sprint tests pass and implementation
+    is honest (not special-casing test inputs).
+
+9. On APPROVED, archive: `./scripts/archive-plan.sh <N> "<title>"`.
+
+**When to use TDD:** HTTP handlers, auth flows, pure-Rust modules,
+codec or signalling logic with deterministic inputs. Avoid for:
+JS/HTML UI, Bicep/infra, WebRTC negotiation (requires live stack),
+and one-off migrations.
+
+**TDD flags:**
+- `--tdd-allow-green` — suppress gate warning when a new test
+  intentionally covers already-correct existing behaviour.
 
 ### Mandatory User Outcome section
 
@@ -241,15 +259,9 @@ state machine and the `RECURRING` auto-demotion rule.
 ## Permissions (pre-authorised)
 
 - `git`, `gh` — all operations.
-- `./scripts/*` — all template scripts.
+- `./scripts/*` — all project scripts.
 - `pytest`, `python3`, `pip3` — test + tooling.
-
-Bootstrap permission model (detail: `Documentation/conventions.md`):
-`claude -p` runs with `--permission-mode default` (asks before any
-tool use) or `acceptEdits` for two summarisation steps that write
-derived files. **`bypassPermissions` is never used.** User-supplied
-inputs are wrapped in `<<<USER_INPUT_BEGIN>>>`/`END>>>` fences; Claude
-outputs are AST-validated before any disk write.
+- `cargo`, `npm` — build + test.
 
 ## Auto-memory
 

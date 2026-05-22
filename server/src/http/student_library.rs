@@ -184,6 +184,22 @@ async fn put_blob(blob: &dyn BlobStore, key: &str, body: Bytes) -> Result<()> {
         .map_err(|e| AppError::Internal(e.to_string().into()))
 }
 
+fn extract_upload_title(headers: &HeaderMap) -> Result<String> {
+    let title = headers
+        .get("x-title")
+        .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
+        .unwrap_or("Untitled")
+        .trim()
+        .to_string();
+    if title.is_empty() {
+        return Err(AppError::BadRequest("X-Title must not be empty or whitespace-only".into()));
+    }
+    if title.len() > 255 {
+        return Err(AppError::BadRequest("X-Title exceeds 255-byte limit".into()));
+    }
+    Ok(title)
+}
+
 pub(crate) async fn post_student_upload(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -199,18 +215,7 @@ pub(crate) async fn post_student_upload(
     };
     let ext = if mime_type == "audio/wav" { "wav" } else { "mp3" };
     let blob_key = format!("{}.{ext}", uuid::Uuid::new_v4());
-    let title = headers
-        .get("x-title")
-        .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
-        .unwrap_or("Untitled")
-        .trim()
-        .to_string();
-    if title.is_empty() {
-        return Err(AppError::BadRequest("X-Title must not be empty or whitespace-only".into()));
-    }
-    if title.len() > 255 {
-        return Err(AppError::BadRequest("X-Title exceeds 255-byte limit".into()));
-    }
+    let title = extract_upload_title(&headers)?;
     put_blob(&*state.blob, &blob_key, body).await?;
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let insert_result = sqlx::query_as::<_, (i64,)>(

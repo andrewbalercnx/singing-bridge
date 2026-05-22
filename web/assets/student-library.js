@@ -33,7 +33,7 @@
   // ---------------------------------------------------------------------------
 
   function renderSharedItem(item) {
-    // Use Number() (not parseInt) — parseInt('7abc', 10) returns 7, passing isFinite.
+    // Use Number() (not parseInt) — parseInt('7abc', 10) returns 7, passing isInteger.
     var id = Number(item.accompaniment_id);
     var li = el('li');
 
@@ -73,11 +73,11 @@
     var titleEl = el('span');
     titleEl.textContent = track.title;  // XSS: textContent only
     titleEl.className = 'sb-track-title';
-    (function (capturedTitle, capturedId) {
+    (function (capturedId) {
       titleEl.addEventListener('click', function () {
         startTitleRename(titleEl, capturedId, li);
       });
-    }(track.title, track.id));
+    }(track.id));
     li.appendChild(titleEl);
 
     if (Number.isInteger(id) && id > 0) {
@@ -95,7 +95,8 @@
         fetch('/api/student/library/own/' + capturedId, { method: 'DELETE' })
           .then(function (r) {
             if (r.ok) li.remove();
-          });
+          })
+          .catch(function () {});
       });
     }(track.id));
     li.appendChild(deleteBtn);
@@ -174,28 +175,7 @@
   // Upload
   // ---------------------------------------------------------------------------
 
-  function handleUpload(file, listEl, dropZoneEl, progressEl, errorEl) {
-    if (file.type !== 'audio/wav' && file.type !== 'audio/mpeg') {
-      if (errorEl) {
-        errorEl.textContent = 'Only WAV and MP3 files are allowed.';
-        errorEl.hidden = false;
-      }
-      return;
-    }
-    if (file.size > MAX_UPLOAD_BYTES) {
-      if (errorEl) {
-        errorEl.textContent = 'File too large (max 100 MB).';
-        errorEl.hidden = false;
-      }
-      return;
-    }
-
-    var xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/student/library/upload');
-    // Strip code points > U+00FF (non-Latin-1) before setRequestHeader to avoid TypeError.
-    var rawTitle = (file.name || '').replace(/\.[^.]+$/, '') || 'Untitled';
-    xhr.setRequestHeader('X-Title', rawTitle.replace(/[^\x00-\xff]/g, '_').trim() || 'Untitled');
-
+  function _wireXhrHandlers(xhr, listEl, dropZoneEl, progressEl, errorEl) {
     if (progressEl) {
       xhr.upload.addEventListener('progress', function (e) {
         if (e.total) {
@@ -231,7 +211,30 @@
         errorEl.hidden = false;
       }
     });
+  }
 
+  function handleUpload(file, listEl, dropZoneEl, progressEl, errorEl) {
+    if (file.type !== 'audio/wav' && file.type !== 'audio/mpeg') {
+      if (errorEl) {
+        errorEl.textContent = 'Only WAV and MP3 files are allowed.';
+        errorEl.hidden = false;
+      }
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      if (errorEl) {
+        errorEl.textContent = 'File too large (max 100 MB).';
+        errorEl.hidden = false;
+      }
+      return;
+    }
+
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/student/library/upload');
+    // Strip code points > U+00FF (non-Latin-1) before setRequestHeader to avoid TypeError.
+    var rawTitle = (file.name || '').replace(/\.[^.]+$/, '') || 'Untitled';
+    xhr.setRequestHeader('X-Title', rawTitle.replace(/[^\x00-\xff]/g, '_').trim() || 'Untitled');
+    _wireXhrHandlers(xhr, listEl, dropZoneEl, progressEl, errorEl);
     xhr.send(file);
   }
 

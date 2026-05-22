@@ -1934,6 +1934,8 @@ def run_council_member(
     sprint: str, title: str, round_num: int, review_type: str,
     timeout: float,
     codex_stagger: float = 0,
+    expert_stagger: float = 0,
+    expert_index: int = 0,
     retry_delay: float = 5,
     tracker_content: str | None = None,
 ) -> tuple[str, str, float]:
@@ -1942,6 +1944,12 @@ def run_council_member(
 
     role = member["role"]
     start = time.monotonic()
+
+    # Stagger claude_cli experts to avoid hitting the API simultaneously.
+    if member["platform"] == "claude_cli" and expert_stagger > 0 and expert_index > 0:
+        delay = expert_index * expert_stagger
+        print(f"    {member['label']:25s} stagger {delay:.0f}s...", file=sys.stderr)
+        time.sleep(delay)
 
     system_prompt, user_prompt = build_council_prompt(
         member, materials, sprint, title, round_num, review_type,
@@ -2786,6 +2794,7 @@ def _run_parallel_council(
     successful_count, member_stats). Sprint 6: extracted from main() to
     control complexity (R1 #20)."""
     codex_stagger = config["council"].get("codex_stagger_seconds", 2)
+    expert_stagger = config["council"].get("expert_stagger_seconds", 0)
     retry_delay = config["council"].get("retry_delay_seconds", 5)
     parallel_timeout = config["council"].get("parallel_timeout_seconds", 180)
 
@@ -2801,10 +2810,12 @@ def _run_parallel_council(
                 sprint, title, round_num, review_type,
                 parallel_timeout,
                 codex_stagger=codex_stagger,
+                expert_stagger=expert_stagger,
+                expert_index=idx,
                 retry_delay=retry_delay,
                 tracker_content=tracker_content,
             ): member
-            for member in active_members
+            for idx, member in enumerate(active_members)
         }
         for future in as_completed(futures):
             member = futures[future]

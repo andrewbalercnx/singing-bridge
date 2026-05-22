@@ -18,6 +18,7 @@
     "auto_lenses_code_default": true,
     "output_dir": "council",
     "codex_stagger_seconds": 2,
+    "expert_stagger_seconds": 15,
     "retry_delay_seconds": 5,
     "sprint_size_high_warning_threshold": 6,
     "large_diff_threshold": 25,

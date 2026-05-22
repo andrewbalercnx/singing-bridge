@@ -949,11 +949,17 @@ pub async fn insert_recording_for_student(
     use singing_bridge_server::auth::magic_link::hash_token;
     let email_hash = hash_token(&email.to_lowercase());
     let token_hash = hash_token(&format!("rec-token-{teacher_id}-{student_id}-{email}"));
+    let blob_key = format!("rec-blob-{teacher_id}-{student_id}-{}", email.replace('@', "-"));
     let now = ::time::OffsetDateTime::now_utc().unix_timestamp();
+    app.state
+        .blob
+        .put(&blob_key, Box::pin(std::io::Cursor::new(b"FAKE_RECORDING" as &[u8])))
+        .await
+        .expect("insert_recording_for_student: put blob");
     let (id,): (i64,) = sqlx::query_as(
         "INSERT INTO recordings
-             (teacher_id, student_email, student_email_hash, created_at, token_hash, student_account_id)
-         VALUES ($1, $2, $3, $4, $5, $6)
+             (teacher_id, student_email, student_email_hash, created_at, token_hash, student_account_id, blob_key)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING id",
     )
     .bind(teacher_id)
@@ -962,6 +968,7 @@ pub async fn insert_recording_for_student(
     .bind(now)
     .bind(&token_hash)
     .bind(student_id)
+    .bind(&blob_key)
     .fetch_one(&app.state.db)
     .await
     .expect("insert_recording_for_student");
@@ -977,11 +984,17 @@ pub async fn insert_recording_email_hash_only(
     use singing_bridge_server::auth::magic_link::hash_token;
     let email_hash = hash_token(&email.to_lowercase());
     let token_hash = hash_token(&format!("rec-hash-token-{teacher_id}-{email}"));
+    let blob_key = format!("rec-blob-hash-{teacher_id}-{}", email.replace('@', "-"));
     let now = ::time::OffsetDateTime::now_utc().unix_timestamp();
+    app.state
+        .blob
+        .put(&blob_key, Box::pin(std::io::Cursor::new(b"FAKE_RECORDING" as &[u8])))
+        .await
+        .expect("insert_recording_email_hash_only: put blob");
     let (id,): (i64,) = sqlx::query_as(
         "INSERT INTO recordings
-             (teacher_id, student_email, student_email_hash, created_at, token_hash)
-         VALUES ($1, $2, $3, $4, $5)
+             (teacher_id, student_email, student_email_hash, created_at, token_hash, blob_key)
+         VALUES ($1, $2, $3, $4, $5, $6)
          RETURNING id",
     )
     .bind(teacher_id)
@@ -989,6 +1002,7 @@ pub async fn insert_recording_email_hash_only(
     .bind(&email_hash)
     .bind(now)
     .bind(&token_hash)
+    .bind(&blob_key)
     .fetch_one(&app.state.db)
     .await
     .expect("insert_recording_email_hash_only");

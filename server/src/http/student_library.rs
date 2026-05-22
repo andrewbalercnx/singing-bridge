@@ -16,7 +16,7 @@
 //             list_student_own: max 200 assets; rows with null blob_key excluded.
 //             list_student_shared: max 200 accompaniments, 20 variants each (newest DESC).
 //             shared_by must match accompaniment.teacher_id; variants with null wav_blob_key excluded.
-// Last updated: Sprint 36 (2026-05-22) -- patch_student_asset_title; upload_blob_with_cleanup helper
+// Last updated: Sprint 36 (2026-05-22) -- patch_student_asset_title; put_blob helper
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -174,10 +174,10 @@ pub(crate) struct UploadResponse {
     created_at: i64,
 }
 
-/// Upload `body` to `blob` under `key`. Returns Err on storage failure.
-/// Callers that subsequently insert a DB row must delete `key` on DB failure
-/// to avoid orphaned blobs.
-async fn upload_blob_with_cleanup(blob: &dyn BlobStore, key: &str, body: Bytes) -> Result<()> {
+/// Write `body` to `blob` under `key`. Returns Err on storage failure.
+/// Callers that insert a DB row afterward must delete `key` on DB failure
+/// to avoid orphaned blobs; cleanup is the caller's responsibility.
+async fn put_blob(blob: &dyn BlobStore, key: &str, body: Bytes) -> Result<()> {
     blob.put(key, Box::pin(std::io::Cursor::new(body.to_vec())))
         .await
         .map(|_| ())
@@ -211,7 +211,7 @@ pub(crate) async fn post_student_upload(
     if title.len() > 255 {
         return Err(AppError::BadRequest("X-Title exceeds 255-byte limit".into()));
     }
-    upload_blob_with_cleanup(&*state.blob, &blob_key, body).await?;
+    put_blob(&*state.blob, &blob_key, body).await?;
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let insert_result = sqlx::query_as::<_, (i64,)>(
         "INSERT INTO student_assets \

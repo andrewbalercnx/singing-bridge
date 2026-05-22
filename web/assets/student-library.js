@@ -1,7 +1,8 @@
 // File: web/assets/student-library.js
 // Purpose: Student library page: teacher-shared accompaniments + own audio uploads.
 // Role: Client-side logic for /student/library.
-// Exports: init (called on DOMContentLoaded)
+// Exports: MAX_UPLOAD_BYTES, renderSharedItem, renderOwnTrack, startTitleRename,
+//          handleUpload, loadShared, loadOwn, init
 // Last updated: Sprint 36 (2026-05-22) -- initial implementation
 
 (function (root, factory) {
@@ -190,7 +191,9 @@
 
     var xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/student/library/upload');
-    xhr.setRequestHeader('X-Title', (file.name || '').replace(/\.[^.]+$/, '') || 'Untitled');
+    // Strip code points > U+00FF (non-Latin-1) before setRequestHeader to avoid TypeError.
+    var rawTitle = (file.name || '').replace(/\.[^.]+$/, '') || 'Untitled';
+    xhr.setRequestHeader('X-Title', rawTitle.replace(/[^\x00-\xff]/g, '_').trim() || 'Untitled');
 
     if (progressEl) {
       xhr.upload.addEventListener('progress', function (e) {
@@ -245,6 +248,9 @@
         } else {
           items.forEach(function (item) { listEl.appendChild(renderSharedItem(item)); });
         }
+      })
+      .catch(function () {
+        if (emptyEl) emptyEl.hidden = false;
       });
   }
 
@@ -258,6 +264,9 @@
         } else {
           assets.forEach(function (track) { listEl.appendChild(renderOwnTrack(track)); });
         }
+      })
+      .catch(function () {
+        if (emptyEl) emptyEl.hidden = false;
       });
   }
 

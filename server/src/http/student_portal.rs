@@ -65,6 +65,7 @@ fn html_no_store(body: impl Into<String>) -> Response {
 // Navigation bar
 // ---------------------------------------------------------------------------
 
+#[derive(PartialEq)]
 pub(crate) enum StudentTab {
     Home,
     Library,
@@ -73,31 +74,22 @@ pub(crate) enum StudentTab {
 }
 
 pub(crate) fn nav_bar(active: StudentTab) -> String {
-    struct Tab { href: &'static str, label: &'static str, variant: u8 }
+    struct Tab { href: &'static str, label: &'static str, tab: StudentTab }
     let tabs = [
-        Tab { href: "/student/dashboard", label: "Home",       variant: 0 },
-        Tab { href: "/student/library",   label: "Library",    variant: 1 },
-        Tab { href: "/student/practice",  label: "Practice",   variant: 2 },
-        Tab { href: "/student/recordings",label: "Recordings", variant: 3 },
+        Tab { href: "/student/dashboard",  label: "Home",       tab: StudentTab::Home },
+        Tab { href: "/student/library",    label: "Library",    tab: StudentTab::Library },
+        Tab { href: "/student/practice",   label: "Practice",   tab: StudentTab::Practice },
+        Tab { href: "/student/recordings", label: "Recordings", tab: StudentTab::Recordings },
     ];
-    let active_idx: u8 = match active {
-        StudentTab::Home       => 0,
-        StudentTab::Library    => 1,
-        StudentTab::Practice   => 2,
-        StudentTab::Recordings => 3,
-    };
     let mut buf = String::from("<nav class=\"sb-nav\">");
     for tab in &tabs {
-        if tab.variant == active_idx {
+        if tab.tab == active {
             buf.push_str(&format!(
                 "<a aria-current=\"page\" class=\"sb-nav--active\" href=\"{}\">{}</a>",
                 tab.href, tab.label
             ));
         } else {
-            buf.push_str(&format!(
-                "<a href=\"{}\">{}</a>",
-                tab.href, tab.label
-            ));
+            buf.push_str(&format!("<a href=\"{}\">{}</a>", tab.href, tab.label));
         }
     }
     buf.push_str("</nav>");

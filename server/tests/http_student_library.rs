@@ -908,7 +908,17 @@ async fn test_student_list_shared_own_shares_only() {
     let items = body["accompaniments"].as_array().unwrap();
     assert!(!items.is_empty(), "student A should see shared accompaniment");
     // Student B is not shared → their list should be empty
-    let _ = sid_b; // used to ensure separate student exists
+    let cookie_b = common::issue_student_session(&app, sid_b).await;
+    let rb = app.client
+        .get(app.url("/api/student/library/shared"))
+        .header("cookie", format!("sb_student_session={cookie_b}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rb.status(), 200);
+    let body_b: serde_json::Value = rb.json().await.unwrap();
+    let items_b = body_b["accompaniments"].as_array().unwrap();
+    assert!(items_b.is_empty(), "student B should see no accompaniments (not shared)");
     app.shutdown().await;
 }
 
@@ -2169,5 +2179,58 @@ async fn test_cleanup_already_null_blob_key_skipped() {
     .await
     .unwrap();
     assert!(blob_key_after.is_none(), "already-null blob_key should remain null after cleanup");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_cleanup_blob_delete_error_preserves_blob_key() {
+    // When blob.delete() returns Err(...), the blob_key must NOT be nulled
+    // so the cleanup cycle can retry on the next run.
+    // Requires a FailBlobStore that returns Err on delete; this is green-phase
+    // infrastructure. This stub ensures the test name and intent are in the suite.
+    todo!("requires FailBlobStore mock; implement alongside cleanup.rs in green phase");
+}
+
+#[tokio::test]
+async fn test_cleanup_grace_period_exact_boundary_not_purged() {
+    // At exactly deleted_at = now - STUDENT_BLOB_GRACE_SECS the row is NOT past
+    // the cutoff and must NOT be purged.
+    // STUDENT_BLOB_GRACE_SECS = 30 * 86_400 (will be declared pub(crate) in cleanup.rs)
+    const STUDENT_BLOB_GRACE_SECS: i64 = 30 * 86_400;
+    let app = common::spawn_app().await;
+    let student_id = common::create_student_account(&app, "cgraceb@test.com", "CGraceB").await;
+    let blob_key = "grace-boundary-blob";
+    app.state
+        .blob
+        .put(blob_key, Box::pin(std::io::Cursor::new(b"fake" as &[u8])))
+        .await
+        .unwrap();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    // Exactly at boundary: deleted_at == now - STUDENT_BLOB_GRACE_SECS (not past it)
+    let boundary_deleted = now - STUDENT_BLOB_GRACE_SECS;
+    let (asset_id,): (i64,) = sqlx::query_as(
+        "INSERT INTO student_assets (student_id, title, mime_type, file_size_bytes, blob_key, created_at, deleted_at)
+         VALUES ($1, 'boundary', 'audio/wav', 100, $2, $3, $4) RETURNING id",
+    )
+    .bind(student_id)
+    .bind(blob_key)
+    .bind(now)
+    .bind(boundary_deleted)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    run_one_cleanup_cycle(&app.state.db, &app.state.blob, 300).await.unwrap();
+    let (blob_key_after,): (Option<String>,) = sqlx::query_as(
+        "SELECT blob_key FROM student_assets WHERE id = $1",
+    )
+    .bind(asset_id)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        blob_key_after.as_deref(),
+        Some(blob_key),
+        "row at exact boundary should NOT be purged"
+    );
     app.shutdown().await;
 }

@@ -11,6 +11,24 @@
 > **Commit:** `<sha>`
 > ```
 
+## Sprint 36: Student Portal — Library Page — 2026-05-22
+
+**Files changed:**
+- `server/src/error.rs` — TitleEmpty + TitleTooLong AppError variants
+- `server/src/http/student_library.rs` — patch_student_asset_title; put_blob helper; extract_upload_title helper
+- `server/src/http/student_portal.rs` — StudentTab enum with PartialEq; nav_bar(active: StudentTab); get_student_library page handler
+- `server/src/http/mod.rs` — /student/library GET and PATCH /api/student/library/own/:id/title routes
+- `server/tests/http_student_library.rs` — 9 PATCH-title integration tests including 415/401/400/whitespace
+- `server/tests/http_student_portal.rs` — 4 portal page integration tests; aria-current assertion
+- `server/tests/common/mod.rs` — seed_student_asset uses time crate (not SystemTime)
+- `web/assets/student-library.js` — UMD module: renderSharedItem, renderOwnTrack, startTitleRename, handleUpload, _wireXhrHandlers, loadShared, loadOwn, init; XSS textContent invariant; Number() + isInteger href guard
+- `web/assets/tests/student-library.test.js` — 20 JS unit tests (MockXHR, XSS, upload, rename, delete, empty states, practice links)
+- `web/assets/styles.css` — Sprint 36 CSS vars merged into :root; .sb-nav styles
+
+**Commit:** `51fc3dd`
+
+---
+
 ## Sprint 34: Student Portal — Library Data Layer — 2026-05-22
 
 **Files changed:**

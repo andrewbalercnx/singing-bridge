@@ -4,7 +4,7 @@
 //          delete confirmation, 503 banner, rasterise, expandAsset, loadAssets,
 //          MIDI recording (encodeVlq, serializeMidi, handleMidiMessage, initMidiRecording,
 //          stopMidiCapture), share modal (openShareModal, saveShareModal, initShareModal).
-// Last updated: Sprint 35 (2026-05-22) -- share modal tests added
+// Last updated: Sprint 36 (2026-05-22) -- share modal tests added
 
 'use strict';
 

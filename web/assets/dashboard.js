@@ -10,7 +10,7 @@
 //             active list capped at 10 with +N more indicator; pending invitations capped at 20.
 //             revoke button disabled on first click (double-submit prevention).
 //             _buildPendingRow: resend/cancel buttons disabled on first click (double-submit prevention).
-// Last updated: Sprint 35 (2026-05-22) -- invite button, expiry, resend, cancel for pending invitations
+// Last updated: Sprint 36 (2026-05-22) -- invite button, expiry, resend, cancel for pending invitations
 
 (function () {
   'use strict';

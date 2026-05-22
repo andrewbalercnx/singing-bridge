@@ -20,7 +20,7 @@
 //             EXPIRES_IMMEDIATELY (= 0): sentinel that forces a row out of pending query;
 //             resend/cancel set expires_at = EXPIRES_IMMEDIATELY via bound SQL parameter.
 //             Resend is atomic: UPDATE (expire old) + INSERT (new) in a single transaction.
-// Last updated: Sprint 35 (2026-05-22) -- resend + cancel invitation routes
+// Last updated: Sprint 36 (2026-05-22) -- resend + cancel invitation routes
 
 use std::sync::Arc;
 

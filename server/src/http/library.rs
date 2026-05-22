@@ -21,7 +21,7 @@
 //             score_render_status lifecycle: pending → rendering → done | failed.
 //             recover_pending_score_renders re-queues stuck variants on startup.
 //             post_parts: 422 when asset has no pdf_blob_key; enqueue is idempotent on queued/running; 409 on done.
-// Last updated: Sprint 34 (2026-05-22) -- require_auth and require_slug_owner pub(crate) for teacher_shares reuse
+// Last updated: Sprint 36 (2026-05-22) -- require_auth and require_slug_owner pub(crate) for teacher_shares reuse
 
 use std::pin::Pin;
 use std::sync::Arc;

@@ -11,7 +11,7 @@
 //             MIDI port.name set via .textContent only (no innerHTML);
 //             serializeMidi is a pure function — no side effects, no DOM access;
 //             openSynthModal submit handler registered once at init — no listener accumulation.
-// Last updated: Sprint 33 (2026-05-22) -- plain-English UI labels: Read score, Update audio, versions, Parts
+// Last updated: Sprint 36 (2026-05-22) -- plain-English UI labels: Read score, Update audio, versions, Parts
 
 (function (root, factory) {
   'use strict';

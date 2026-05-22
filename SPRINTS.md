@@ -1361,7 +1361,7 @@ audio tracks, from a dedicated library page.
 - Unauthenticated request to `/student/library` → redirect to `/student`
 - Navigation tabs visible on desktop and mobile; active tab highlighted
 
-**Status:** PENDING
+**Status:** COMPLETE — 2026-05-22, commit `51fc3dd` (code review APPROVED R6)
 
 ---
 

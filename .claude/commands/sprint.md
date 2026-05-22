@@ -10,7 +10,7 @@ When the code review is APPROVED, run `/complete N [--deploy]` to close out the 
 
 ## Setup
 
-1. If `--human-review`: write `on` to `memory/human-review-mode`. Otherwise write `off`.
+1. Set human-review mode: write `on` to `memory/human-review-mode` if `--human-review` was passed; write `off` if it was not.
 2. Read `SPRINTS.md` — confirm goal, deliverables, exit criteria for sprint N.
 3. **User Outcome gate**: verify you can answer all three User Outcome questions (see CLAUDE.md "Mandatory User Outcome section"). Source answers from `SPRINTS.md` and `knowledge/`. If any answer is absent or unclear, **stop and ask the human** — do not infer or invent.
 4. `python3 scripts/index-codebase.py --incremental`

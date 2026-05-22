@@ -4,7 +4,7 @@
 //       upload cap enforcement (Content-Length and chunked transfer 413),
 //       media endpoint semantics (404 on unknown/expired tokens, no oracle),
 //       DB-backed OMR queue enqueue/state machine semantics, and share_count aggregation.
-// Last updated: Sprint 35 (2026-05-22) -- share_count list tests added
+// Last updated: Sprint 36 (2026-05-22) -- share_count list tests added
 
 mod common;
 

@@ -3,7 +3,7 @@
 //          validation/consumption, dashboard, and authenticated recording access.
 // Role: Proves auth invariants, no-enumeration responses, session revocation,
 //       rate limiting, email-hash fallback, and recording access control.
-// Last updated: Sprint 33 (2026-05-22) -- fix ORDER BY id → attempted_at; router now at /student/login
+// Last updated: Sprint 36 (2026-05-22) -- library page tests; aria-current assertion added
 
 mod common;
 

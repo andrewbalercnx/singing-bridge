@@ -2,7 +2,7 @@
 // Purpose: Integration tests for student library HTTP API — upload, own library, shared library,
 //          media tokens, teacher share management, and practice recordings FK constraints.
 // Role: Integration test suite for student library data layer; all tests green as of Sprint 34.
-// Last updated: Sprint 34 (2026-05-22) -- green phase complete; malformed-share regression tests added
+// Last updated: Sprint 36 (2026-05-22) -- PATCH title tests; content-type rejection; green phase complete
 
 mod common;
 

@@ -1,6 +1,6 @@
 // File: server/tests/http_teacher_invite.rs
 // Purpose: Integration tests for POST .../invitations/:id/resend and DELETE .../invitations/:id routes.
-// Last updated: Sprint 35 (2026-05-22) -- initial implementation
+// Last updated: Sprint 36 (2026-05-22) -- initial implementation
 
 mod common;
 

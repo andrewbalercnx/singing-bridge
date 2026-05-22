@@ -3,7 +3,7 @@
 //          room name display, Enter Room link, slug extraction, credentials header,
 //          students panel rendering, revoke, double-submit guard, invite button,
 //          and _buildPendingRow (resend, cancel, XSS, double-click prevention).
-// Last updated: Sprint 35 (2026-05-22) -- invite button + _buildPendingRow tests
+// Last updated: Sprint 36 (2026-05-22) -- invite button + _buildPendingRow tests
 
 'use strict';
 

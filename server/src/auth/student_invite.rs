@@ -13,7 +13,7 @@
 //             race at the boundary is acceptable.
 //             issue_invite accepts any sqlx Executor (PgPool or transaction
 //             connection) so callers can include it in a broader transaction.
-// Last updated: Sprint 35 (2026-05-22) -- generalise issue_invite to accept sqlx::Executor
+// Last updated: Sprint 36 (2026-05-22) -- generalise issue_invite to accept sqlx::Executor
 
 use sqlx::PgPool;
 

@@ -11,7 +11,9 @@
 //             exactly one concurrent consumer wins.
 //             check_invite_rate counts committed rows — soft guard; a soft
 //             race at the boundary is acceptable.
-// Last updated: Sprint 32a (2026-05-21) -- initial implementation
+//             issue_invite accepts any sqlx Executor (PgPool or transaction
+//             connection) so callers can include it in a broader transaction.
+// Last updated: Sprint 35 (2026-05-22) -- generalise issue_invite to accept sqlx::Executor
 
 use sqlx::PgPool;
 
@@ -33,12 +35,17 @@ pub struct ConsumedInvite {
 }
 
 /// INSERT a new student_invitations row. Returns the raw token to send by email.
-pub async fn issue_invite(
-    pool: &PgPool,
+/// Accepts any sqlx Executor so callers can pass `&state.db` (PgPool) or
+/// `&mut *tx` (transaction connection) to include the INSERT in a transaction.
+pub async fn issue_invite<'c, E>(
+    executor: E,
     teacher_id: TeacherId,
     invited_email: &str,
     ttl_secs: i64,
-) -> Result<IssuedInvite> {
+) -> Result<IssuedInvite>
+where
+    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+{
     let raw = random_token_hex();
     let hash = hash_token(&raw);
     let sent_at = time::OffsetDateTime::now_utc().unix_timestamp();
@@ -55,7 +62,7 @@ pub async fn issue_invite(
     .bind(&hash)
     .bind(sent_at)
     .bind(expires_at)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await?;
 
     Ok(IssuedInvite { raw_token: raw, expires_at, invitation_id })

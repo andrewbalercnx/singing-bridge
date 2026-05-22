@@ -1,9 +1,11 @@
 // File: server/src/http/teacher_invite.rs
 // Purpose: Teacher-facing invitation routes — GET shows a minimal invite form,
 //          POST validates, rate-checks, issues invite, and sends email.
-//          Also: GET /teach/:slug/students list; POST /teach/:slug/students/:id/revoke.
+//          Also: GET /teach/:slug/students list; POST /teach/:slug/students/:id/revoke;
+//          POST .../invitations/:id/resend; DELETE .../invitations/:id (cancel).
 // Role: HTTP surface for teacher inviting a student by email and managing relationships.
 // Exports: get_invite_form, post_teacher_invite, get_teacher_students, post_revoke_student,
+//          post_resend_invitation, delete_invitation,
 //          StudentRow, PendingInviteRow, StudentsResponse
 // Depends: axum, auth::resolve_teacher_from_cookie, auth::student_invite, auth::mailer,
 //          http::teach::set_private_headers
@@ -11,11 +13,14 @@
 //             Slug ownership validated against teachers table (id + slug match).
 //             Email validation: contains '@', ≤ 254 chars.
 //             Rate limit: 20 invites per teacher per hour.
-//             Mailer errors return 503; raw token/URL not logged on mailer failure.
+//             Mailer errors return 503; invitation_id and error_kind logged; no PII logged.
 //             get_teacher_students: active students capped at LIMIT 200 (UI caps at 10);
 //             pending invitations capped at 20.
 //             post_revoke_student: returns 404 if no active row found (no-row or already revoked).
-// Last updated: Sprint 32D (2026-05-22) -- F54: extract query_pending_invitations helper
+//             EXPIRES_IMMEDIATELY (= 0): sentinel that forces a row out of pending query;
+//             resend/cancel set expires_at = EXPIRES_IMMEDIATELY via bound SQL parameter.
+//             Resend is atomic: UPDATE (expire old) + INSERT (new) in a single transaction.
+// Last updated: Sprint 35 (2026-05-22) -- resend + cancel invitation routes
 
 use std::sync::Arc;
 
@@ -35,6 +40,7 @@ use crate::state::AppState;
 const INVITE_RATE_LIMIT: usize = 20;
 const INVITE_RATE_WINDOW_SECS: i64 = 3600;
 const INVITE_TTL_SECS: i64 = 72 * 3600;
+const EXPIRES_IMMEDIATELY: i64 = 0; // sentinel: past epoch forces row out of pending query
 
 fn validate_email(email: &str) -> bool {
     email.len() <= 254 && email.len() >= 3 && email.contains('@')
@@ -230,6 +236,90 @@ pub async fn get_teacher_students(
     let mut resp = Json(body).into_response();
     set_private_headers(resp.headers_mut());
     Ok(resp)
+}
+
+/// POST /teach/:slug/students/invitations/:id/resend — expire old invite, issue new token.
+pub async fn post_resend_invitation(
+    State(state): State<Arc<AppState>>,
+    Path((slug, inv_id)): Path<(String, i64)>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let teacher_id = require_teacher_owns_slug(&state, &headers, &slug).await?;
+
+    // Fetch the old invitation (must belong to this teacher and be unaccepted).
+    let row: Option<(String, Option<i64>)> = sqlx::query_as(
+        "SELECT invited_email, accepted_at FROM student_invitations
+         WHERE id = $1 AND teacher_id = $2",
+    )
+    .bind(inv_id)
+    .bind(teacher_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let (old_email, accepted_at) = row.ok_or(AppError::NotFound)?;
+    if accepted_at.is_some() {
+        return Err(AppError::Conflict("invitation already accepted".into()));
+    }
+
+    check_invite_rate(&state.db, teacher_id, INVITE_RATE_LIMIT, INVITE_RATE_WINDOW_SECS).await?;
+
+    // Atomic: expire old row and insert new row on the same connection.
+    let mut tx = state.db.begin().await?;
+    let result = sqlx::query(
+        "UPDATE student_invitations SET expires_at = $1
+         WHERE id = $2 AND teacher_id = $3 AND accepted_at IS NULL AND expires_at > 0",
+    )
+    .bind(EXPIRES_IMMEDIATELY)
+    .bind(inv_id)
+    .bind(teacher_id)
+    .execute(&mut *tx)
+    .await?;
+
+    if result.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Err(AppError::Conflict("invitation already accepted or expired".into()));
+    }
+
+    let issued = issue_invite(&mut *tx, teacher_id, &old_email, INVITE_TTL_SECS).await?;
+    tx.commit().await?;
+
+    let claim_url = state
+        .config
+        .base_url
+        .join(&format!("/student/invite/{}", issued.raw_token))
+        .map_err(|_| AppError::Internal("could not build claim URL".into()))?;
+
+    if let Err(e) = state.mailer.send_student_invite(&old_email, &claim_url).await {
+        tracing::warn!(invitation_id = %issued.invitation_id, error_kind = %e, "send_student_invite failed on resend");
+        return Err(AppError::ServiceUnavailable);
+    }
+
+    Ok((StatusCode::OK, Json(InviteOk { invitation_id: issued.invitation_id })).into_response())
+}
+
+/// DELETE /teach/:slug/students/invitations/:id — cancel a pending invitation.
+pub async fn delete_invitation(
+    State(state): State<Arc<AppState>>,
+    Path((slug, inv_id)): Path<(String, i64)>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let teacher_id = require_teacher_owns_slug(&state, &headers, &slug).await?;
+
+    let result = sqlx::query(
+        "UPDATE student_invitations SET expires_at = $1
+         WHERE id = $2 AND teacher_id = $3 AND accepted_at IS NULL",
+    )
+    .bind(EXPIRES_IMMEDIATELY)
+    .bind(inv_id)
+    .bind(teacher_id)
+    .execute(&state.db)
+    .await?;
+
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound);
+    }
+
+    Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response())
 }
 
 /// POST /teach/:slug/students/:student_id/revoke — revoke active student relationship.

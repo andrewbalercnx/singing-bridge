@@ -2,14 +2,15 @@
 // Purpose: Teacher dashboard — fetch and render recordings, library summary, and students panel;
 //          wire room-name display and "Enter Room" button.
 // Role: Standalone IIFE; no session-ui.js or WebRTC dependencies.
-// Exports: renderStudents, renderStudentsError (CommonJS guard for tests)
+// Exports: renderStudents, renderStudentsError, _buildPendingRow (CommonJS guard for tests)
 // Depends: DOM (fetch, textContent), /api/recordings, /teach/:slug/library/assets,
 //          /teach/:slug/students
 // Invariants: all server-supplied strings rendered via .textContent only (no innerHTML);
 //             recording, library, and students fetches are independent — one failure does not suppress the others.
 //             active list capped at 10 with +N more indicator; pending invitations capped at 20.
 //             revoke button disabled on first click (double-submit prevention).
-// Last updated: Sprint 32D (2026-05-22) -- F53: extract _buildStudentRow helper
+//             _buildPendingRow: resend/cancel buttons disabled on first click (double-submit prevention).
+// Last updated: Sprint 35 (2026-05-22) -- invite button, expiry, resend, cancel for pending invitations
 
 (function () {
   'use strict';
@@ -200,9 +201,86 @@
     return li;
   }
 
+  function _buildPendingRow(inv, slug, onRemove) {
+    var li = document.createElement('li');
+    li.className = 'sb-list__item';
+
+    var email = document.createElement('span');
+    email.className = 'sb-list__title';
+    email.textContent = inv.invited_email; // textContent — XSS guard
+
+    var expiry = document.createElement('span');
+    expiry.className = 'sb-list__meta';
+    var expiryDate = new Date(inv.expires_at * 1000).toLocaleDateString();
+    expiry.textContent = 'Expires ' + expiryDate; // textContent — XSS guard
+
+    var spacer = document.createElement('span');
+    spacer.className = 'sb-list__spacer';
+
+    var rowStatus = document.createElement('span');
+    rowStatus.className = 'sb-list__meta';
+    rowStatus.hidden = true;
+
+    var resendBtn = document.createElement('button');
+    resendBtn.type = 'button';
+    resendBtn.className = 'sb-btn sb-btn--sm sb-btn--ghost';
+    resendBtn.textContent = 'Resend';
+    resendBtn.addEventListener('click', function () {
+      if (resendBtn.disabled) return;
+      resendBtn.disabled = true;
+      rowStatus.hidden = true;
+      fetch('/teach/' + slug + '/students/invitations/' + inv.invitation_id + '/resend', {
+        method: 'POST',
+        credentials: 'include',
+      }).then(function (r) {
+        if (!r.ok) throw new Error('resend failed ' + r.status);
+        resendBtn.disabled = false;
+        rowStatus.textContent = 'Sent';
+        rowStatus.hidden = false;
+      }).catch(function () {
+        resendBtn.disabled = false;
+        rowStatus.textContent = 'Resend failed';
+        rowStatus.hidden = false;
+      });
+    });
+
+    var cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'sb-btn sb-btn--sm sb-btn--ghost';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.addEventListener('click', function () {
+      if (cancelBtn.disabled) return;
+      cancelBtn.disabled = true;
+      rowStatus.hidden = true;
+      fetch('/teach/' + slug + '/students/invitations/' + inv.invitation_id, {
+        method: 'DELETE',
+        credentials: 'include',
+      }).then(function (r) {
+        if (!r.ok) throw new Error('cancel failed ' + r.status);
+        if (onRemove) onRemove();
+        else if (li.parentNode) li.parentNode.removeChild(li);
+      }).catch(function () {
+        cancelBtn.disabled = false;
+        rowStatus.textContent = 'Cancel failed';
+        rowStatus.hidden = false;
+      });
+    });
+
+    li.append(email, expiry, spacer, resendBtn, cancelBtn, rowStatus);
+    return li;
+  }
+
   function renderStudents(data) {
     if (!studentsList) return;
     studentsList.replaceChildren();
+
+    // Invite button always shown first, regardless of student/invitation count.
+    var inviteBtn = document.createElement('a');
+    inviteBtn.href = '/teach/' + slug + '/students/invite';
+    inviteBtn.className = 'sb-btn sb-btn--sm sb-mt-2';
+    inviteBtn.textContent = 'Invite student';
+    studentsList.appendChild(inviteBtn);
+
     var students = (data && data.students) || [];
     var pending = (data && data.pending_invitations) || [];
     if (students.length === 0 && pending.length === 0) {
@@ -237,13 +315,14 @@
       var pul = document.createElement('ul');
       pul.className = 'sb-list';
       pending.slice(0, 20).forEach(function (inv) {
-        var li = document.createElement('li');
-        li.className = 'sb-list__item';
-        var email = document.createElement('span');
-        email.className = 'sb-list__title';
-        email.textContent = inv.invited_email;
-        li.appendChild(email);
-        pul.appendChild(li);
+        var invLi = pul; // captured for removal
+        pul.appendChild(_buildPendingRow(inv, slug, function () {
+          var liEl = pul.querySelector('[data-inv-id="' + inv.invitation_id + '"]');
+          if (liEl && liEl.parentNode) liEl.parentNode.removeChild(liEl);
+        }));
+        // Tag the just-appended li for removal lookup.
+        var last = pul.lastChild;
+        if (last) last.setAttribute('data-inv-id', String(inv.invitation_id));
       });
       studentsList.appendChild(pul);
     }
@@ -269,6 +348,6 @@
 
   // Expose for tests under CommonJS guard (module.exports is set outside IIFE).
   if (typeof module !== 'undefined') {
-    module.exports = { renderStudents: renderStudents, renderStudentsError: renderStudentsError };
+    module.exports = { renderStudents: renderStudents, renderStudentsError: renderStudentsError, _buildPendingRow: _buildPendingRow };
   }
 }());

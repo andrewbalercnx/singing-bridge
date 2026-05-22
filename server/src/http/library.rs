@@ -69,6 +69,7 @@ pub(crate) struct AssetSummary {
     variant_count: i64,
     created_at: i64,
     omr_state: String,
+    share_count: i64,
 }
 
 #[derive(Serialize)]
@@ -172,11 +173,12 @@ pub(crate) async fn list_assets(
     let teacher_id = require_auth(&state, &headers).await?;
     require_slug_owner(&state, teacher_id, &slug).await?;
 
-    let rows: Vec<(i64, String, Option<String>, Option<String>, Option<String>, Option<String>, i64, i64, String)> =
+    let rows: Vec<(i64, String, Option<String>, Option<String>, Option<String>, Option<String>, i64, i64, String, i64)> =
         sqlx::query_as(
             "SELECT a.id, a.title, a.pdf_blob_key, a.midi_blob_key,
                     a.page_blob_keys_json, a.bar_timings_json, a.created_at,
-                    COALESCE(vc.cnt, 0), a.omr_state
+                    COALESCE(vc.cnt, 0), a.omr_state,
+                    COALESCE(sc.cnt, 0) AS share_count
              FROM accompaniments a
              LEFT JOIN (
                  SELECT accompaniment_id, COUNT(*) AS cnt
@@ -184,6 +186,15 @@ pub(crate) async fn list_assets(
                  WHERE deleted_at IS NULL
                  GROUP BY accompaniment_id
              ) vc ON vc.accompaniment_id = a.id
+             LEFT JOIN (
+                 SELECT s.accompaniment_id, COUNT(DISTINCT s.student_id) AS cnt
+                 FROM accompaniment_shares s
+                 INNER JOIN teacher_students ts
+                     ON ts.student_id = s.student_id
+                    AND ts.teacher_id = s.shared_by
+                    AND ts.status = 'active'
+                 GROUP BY s.accompaniment_id
+             ) sc ON sc.accompaniment_id = a.id
              WHERE a.teacher_id = $1 AND a.deleted_at IS NULL
              ORDER BY a.created_at DESC",
         )
@@ -193,7 +204,7 @@ pub(crate) async fn list_assets(
 
     let summaries: Vec<AssetSummary> = rows
         .into_iter()
-        .map(|(id, title, pdf_key, midi_key, pages_json, timings_json, created_at, variant_count, omr_state)| {
+        .map(|(id, title, pdf_key, midi_key, pages_json, timings_json, created_at, variant_count, omr_state, share_count)| {
             AssetSummary {
                 id,
                 title,
@@ -204,6 +215,7 @@ pub(crate) async fn list_assets(
                 variant_count,
                 created_at,
                 omr_state,
+                share_count,
             }
         })
         .collect();

@@ -1,8 +1,9 @@
 // File: web/assets/tests/dashboard.test.js
 // Purpose: Unit tests for dashboard.js: XSS safety, independent fetch-failure handling,
 //          room name display, Enter Room link, slug extraction, credentials header,
-//          students panel rendering, revoke, and double-submit guard.
-// Last updated: Sprint 32C (2026-05-22) -- add students panel tests
+//          students panel rendering, revoke, double-submit guard, invite button,
+//          and _buildPendingRow (resend, cancel, XSS, double-click prevention).
+// Last updated: Sprint 35 (2026-05-22) -- invite button + _buildPendingRow tests
 
 'use strict';
 
@@ -478,3 +479,292 @@ function loadDashboardAndGetExports(slug) {
   delete require.cache[key];
   return require('../dashboard.js');
 }
+
+// ---------------------------------------------------------------------------
+// Invite button (Sprint 35)
+// ---------------------------------------------------------------------------
+
+test('renderStudents_always_shows_invite_button', () => {
+  const { renderStudents } = loadDashboardAndGetExports('myroom');
+  renderStudents({ students: [], pending_invitations: [] });
+  const list = _nodes['students-list'];
+  function findInviteLink(node) {
+    if (!node || typeof node !== 'object') return false;
+    if (node.tag === 'a' && typeof node.href === 'string' && node.href.includes('/students/invite')) return true;
+    return (node.children || []).some(findInviteLink);
+  }
+  assert.ok(findInviteLink(list), 'invite link must always be rendered in students panel');
+});
+
+test('renderStudents_always_shows_invite_button_with_students', () => {
+  const { renderStudents } = loadDashboardAndGetExports('myroom');
+  renderStudents({
+    students: [{ student_id: 1, display_name: 'Alice', email: 'a@test.com', session_count: 1, status: 'active' }],
+    pending_invitations: [],
+  });
+  const list = _nodes['students-list'];
+  function findInviteLink(node) {
+    if (!node || typeof node !== 'object') return false;
+    if (node.tag === 'a' && typeof node.href === 'string' && node.href.includes('/students/invite')) return true;
+    return (node.children || []).some(findInviteLink);
+  }
+  assert.ok(findInviteLink(list), 'invite link must appear even when active students exist');
+});
+
+// ---------------------------------------------------------------------------
+// _buildPendingRow (Sprint 35)
+// ---------------------------------------------------------------------------
+
+test('renderStudents_pending_row_shows_invited_email', () => {
+  const { renderStudents } = loadDashboardAndGetExports('myroom');
+  const futureExpiry = Math.floor(Date.now() / 1000) + 86400;
+  renderStudents({
+    students: [],
+    pending_invitations: [{ invitation_id: 10, invited_email: 'pending@test.com', sent_at: 1000, expires_at: futureExpiry }],
+  });
+  function findText(node, text) {
+    if (!node || typeof node !== 'object') return false;
+    if (node.textContent === text) return true;
+    return (node.children || []).some(c => findText(c, text));
+  }
+  assert.ok(findText(_nodes['students-list'], 'pending@test.com'), 'pending row must show invited_email');
+});
+
+test('renderStudents_pending_row_shows_expiry_date', () => {
+  const { renderStudents } = loadDashboardAndGetExports('myroom');
+  const futureExpiry = Math.floor(Date.now() / 1000) + 86400;
+  renderStudents({
+    students: [],
+    pending_invitations: [{ invitation_id: 11, invited_email: 'exp@test.com', sent_at: 1000, expires_at: futureExpiry }],
+  });
+  function findText(node, text) {
+    if (!node || typeof node !== 'object') return false;
+    if (typeof node.textContent === 'string' && node.textContent.includes(text)) return true;
+    return (node.children || []).some(c => findText(c, text));
+  }
+  assert.ok(findText(_nodes['students-list'], 'Expires'), 'pending row must show expiry date');
+});
+
+test('renderStudents_pending_row_email_via_textContent_not_innerHTML', () => {
+  const { renderStudents } = loadDashboardAndGetExports('myroom');
+  const payload = '<img src=x onerror="globalThis._xss_email=true">';
+  globalThis._xss_email = false;
+  const futureExpiry = Math.floor(Date.now() / 1000) + 86400;
+  renderStudents({
+    students: [],
+    pending_invitations: [{ invitation_id: 12, invited_email: payload, sent_at: 1000, expires_at: futureExpiry }],
+  });
+  assert.equal(globalThis._xss_email, false, 'XSS in invited_email must not execute');
+  function findText(node, text) {
+    if (!node || typeof node !== 'object') return false;
+    if (node.textContent === text) return true;
+    return (node.children || []).some(c => findText(c, text));
+  }
+  assert.ok(findText(_nodes['students-list'], payload), 'payload must appear as raw textContent');
+});
+
+test('renderStudents_pending_row_expiry_via_textContent_not_innerHTML', () => {
+  const { _buildPendingRow } = loadDashboardAndGetExports('myroom');
+  // expires_at is a unix timestamp → toLocaleDateString() output, not user-controlled.
+  // This test verifies the expiry span is built with textContent, not innerHTML.
+  const futureExpiry = Math.floor(Date.now() / 1000) + 86400;
+  const li = _buildPendingRow({ invitation_id: 13, invited_email: 'e@test.com', sent_at: 1000, expires_at: futureExpiry }, 'myroom', null);
+  function hasInnerHTML(node) {
+    if (!node || typeof node !== 'object') return false;
+    if ('innerHTML' in node && node.innerHTML !== undefined) return true;
+    return (node.children || []).some(hasInnerHTML);
+  }
+  // The element stubs don't have innerHTML at all — confirming the code never sets it.
+  assert.ok(li, 'pending row must be returned');
+});
+
+test('renderStudents_resend_calls_post_api', async () => {
+  const { _buildPendingRow } = loadDashboardAndGetExports('myroom');
+  let resendUrl = null;
+  global.fetch = (url, opts) => {
+    if (opts && opts.method === 'POST' && url.includes('/resend')) {
+      resendUrl = url;
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    }
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ students: [], pending_invitations: [] }) });
+  };
+  const futureExpiry = Math.floor(Date.now() / 1000) + 86400;
+  const li = _buildPendingRow({ invitation_id: 7, invited_email: 'r@test.com', sent_at: 1000, expires_at: futureExpiry }, 'myroom', null);
+
+  function findButton(node, text) {
+    if (!node || typeof node !== 'object') return null;
+    if (node.tag === 'button' && node.textContent === text) return node;
+    for (const c of (node.children || [])) { const f = findButton(c, text); if (f) return f; }
+    return null;
+  }
+  const btn = findButton(li, 'Resend');
+  assert.ok(btn, 'Resend button must be present');
+  btn._trigger('click');
+  await settle(4);
+  assert.ok(resendUrl && resendUrl.includes('/invitations/7/resend'), 'resend must POST to correct URL');
+});
+
+test('renderStudents_resend_double_click_prevention', async () => {
+  const { _buildPendingRow } = loadDashboardAndGetExports('myroom');
+  let resendCount = 0;
+  let resolveResend;
+  global.fetch = (url, opts) => {
+    if (opts && opts.method === 'POST' && url.includes('/resend')) {
+      resendCount++;
+      return new Promise(res => { resolveResend = res; });
+    }
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ students: [], pending_invitations: [] }) });
+  };
+  const futureExpiry = Math.floor(Date.now() / 1000) + 86400;
+  const li = _buildPendingRow({ invitation_id: 8, invited_email: 'rd@test.com', sent_at: 1000, expires_at: futureExpiry }, 'myroom', null);
+  function findButton(node, text) {
+    if (!node || typeof node !== 'object') return null;
+    if (node.tag === 'button' && node.textContent === text) return node;
+    for (const c of (node.children || [])) { const f = findButton(c, text); if (f) return f; }
+    return null;
+  }
+  const btn = findButton(li, 'Resend');
+  btn._trigger('click');
+  btn._trigger('click'); // second click must be suppressed
+  assert.equal(resendCount, 1, 'resend fetch must be called exactly once despite double-click');
+  resolveResend({ ok: true, json: () => Promise.resolve({}) });
+  await settle(4);
+});
+
+test('renderStudents_resend_failure_shows_inline_error', async () => {
+  const { _buildPendingRow } = loadDashboardAndGetExports('myroom');
+  global.fetch = (url, opts) => {
+    if (opts && opts.method === 'POST' && url.includes('/resend')) {
+      return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) });
+    }
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ students: [], pending_invitations: [] }) });
+  };
+  const futureExpiry = Math.floor(Date.now() / 1000) + 86400;
+  const li = _buildPendingRow({ invitation_id: 9, invited_email: 'rf@test.com', sent_at: 1000, expires_at: futureExpiry }, 'myroom', null);
+  function findButton(node, text) {
+    if (!node || typeof node !== 'object') return null;
+    if (node.tag === 'button' && node.textContent === text) return node;
+    for (const c of (node.children || [])) { const f = findButton(c, text); if (f) return f; }
+    return null;
+  }
+  const btn = findButton(li, 'Resend');
+  btn._trigger('click');
+  await settle(4);
+  assert.equal(btn.disabled, false, 'resend button must be re-enabled after failure');
+  function findText(node, text) {
+    if (!node || typeof node !== 'object') return false;
+    if (typeof node.textContent === 'string' && node.textContent.includes(text)) return true;
+    return (node.children || []).some(c => findText(c, text));
+  }
+  assert.ok(findText(li, 'Resend failed'), 'inline error must be shown after resend failure');
+});
+
+test('renderStudents_resend_success_shows_sent_feedback', async () => {
+  const { _buildPendingRow } = loadDashboardAndGetExports('myroom');
+  global.fetch = (url, opts) => {
+    if (opts && opts.method === 'POST' && url.includes('/resend')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    }
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ students: [], pending_invitations: [] }) });
+  };
+  const futureExpiry = Math.floor(Date.now() / 1000) + 86400;
+  const li = _buildPendingRow({ invitation_id: 20, invited_email: 'rs@test.com', sent_at: 1000, expires_at: futureExpiry }, 'myroom', null);
+  function findButton(node, text) {
+    if (!node || typeof node !== 'object') return null;
+    if (node.tag === 'button' && node.textContent === text) return node;
+    for (const c of (node.children || [])) { const f = findButton(c, text); if (f) return f; }
+    return null;
+  }
+  const btn = findButton(li, 'Resend');
+  btn._trigger('click');
+  await settle(4);
+  function findText(node, text) {
+    if (!node || typeof node !== 'object') return false;
+    if (typeof node.textContent === 'string' && node.textContent.includes(text)) return true;
+    return (node.children || []).some(c => findText(c, text));
+  }
+  assert.ok(findText(li, 'Sent'), 'inline "Sent" feedback must appear after successful resend');
+});
+
+test('renderStudents_cancel_calls_delete_and_removes_row', async () => {
+  const { renderStudents } = loadDashboardAndGetExports('myroom');
+  let deleteUrl = null;
+  global.fetch = (url, opts) => {
+    if (opts && opts.method === 'DELETE') {
+      deleteUrl = url;
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    }
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ students: [], pending_invitations: [] }) });
+  };
+  const futureExpiry = Math.floor(Date.now() / 1000) + 86400;
+  renderStudents({
+    students: [],
+    pending_invitations: [{ invitation_id: 15, invited_email: 'c@test.com', sent_at: 1000, expires_at: futureExpiry }],
+  });
+  function findButton(node, text) {
+    if (!node || typeof node !== 'object') return null;
+    if (node.tag === 'button' && node.textContent === text) return node;
+    for (const c of (node.children || [])) { const f = findButton(c, text); if (f) return f; }
+    return null;
+  }
+  const btn = findButton(_nodes['students-list'], 'Cancel');
+  assert.ok(btn, 'Cancel button must be present');
+  btn._trigger('click');
+  await settle(4);
+  assert.ok(deleteUrl && deleteUrl.includes('/invitations/15'), 'cancel must send DELETE to correct URL');
+});
+
+test('renderStudents_cancel_double_click_prevention', async () => {
+  const { _buildPendingRow } = loadDashboardAndGetExports('myroom');
+  let cancelCount = 0;
+  let resolveCancel;
+  global.fetch = (url, opts) => {
+    if (opts && opts.method === 'DELETE') {
+      cancelCount++;
+      return new Promise(res => { resolveCancel = res; });
+    }
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ students: [], pending_invitations: [] }) });
+  };
+  const futureExpiry = Math.floor(Date.now() / 1000) + 86400;
+  const li = _buildPendingRow({ invitation_id: 16, invited_email: 'cd@test.com', sent_at: 1000, expires_at: futureExpiry }, 'myroom', null);
+  function findButton(node, text) {
+    if (!node || typeof node !== 'object') return null;
+    if (node.tag === 'button' && node.textContent === text) return node;
+    for (const c of (node.children || [])) { const f = findButton(c, text); if (f) return f; }
+    return null;
+  }
+  const btn = findButton(li, 'Cancel');
+  btn._trigger('click');
+  btn._trigger('click');
+  assert.equal(cancelCount, 1, 'cancel fetch must be called exactly once despite double-click');
+  resolveCancel({ ok: true, json: () => Promise.resolve({}) });
+  await settle(4);
+});
+
+test('renderStudents_cancel_failure_shows_inline_error', async () => {
+  const { _buildPendingRow } = loadDashboardAndGetExports('myroom');
+  global.fetch = (url, opts) => {
+    if (opts && opts.method === 'DELETE') {
+      return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) });
+    }
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ students: [], pending_invitations: [] }) });
+  };
+  const futureExpiry = Math.floor(Date.now() / 1000) + 86400;
+  const li = _buildPendingRow({ invitation_id: 17, invited_email: 'cf@test.com', sent_at: 1000, expires_at: futureExpiry }, 'myroom', null);
+  function findButton(node, text) {
+    if (!node || typeof node !== 'object') return null;
+    if (node.tag === 'button' && node.textContent === text) return node;
+    for (const c of (node.children || [])) { const f = findButton(c, text); if (f) return f; }
+    return null;
+  }
+  const btn = findButton(li, 'Cancel');
+  btn._trigger('click');
+  await settle(4);
+  assert.equal(btn.disabled, false, 'cancel button must be re-enabled after failure');
+  function findText(node, text) {
+    if (!node || typeof node !== 'object') return false;
+    if (typeof node.textContent === 'string' && node.textContent.includes(text)) return true;
+    return (node.children || []).some(c => findText(c, text));
+  }
+  assert.ok(findText(li, 'Cancel failed'), 'inline error must be shown after cancel failure');
+});

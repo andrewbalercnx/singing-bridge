@@ -55,6 +55,13 @@
   var _midiAccess = null;
   var _pendingAutoExpandId = null;
 
+  // Module-level share modal state.
+  var _shareModalAssetId = null;
+  var _shareModalBase = null;
+  var _studentsBase = '';
+  var _originalShareIds = null;
+  var SHARE_BATCH_SIZE = 50;
+
   // ---------------------------------------------------------------------------
   // Banner
   // ---------------------------------------------------------------------------
@@ -197,35 +204,12 @@
       });
   }
 
-  function renderSummary(asset, base, bannerEl) {
-    var li = document.createElement('li');
-    li.className = 'asset-row';
-    li.setAttribute('data-id', String(asset.id));
-
-    var header = document.createElement('div');
-    header.className = 'asset-header';
-
+  function _buildExpandToggle(asset, base, bannerEl) {
     var expandBtn = document.createElement('button');
     expandBtn.type = 'button';
     expandBtn.className = 'asset-expand-btn';
     expandBtn.setAttribute('aria-expanded', 'false');
     expandBtn.textContent = '▸ ' + asset.title;
-
-    var kind = asset.has_pdf ? 'PDF' : asset.has_midi ? 'MIDI' : 'WAV';
-    var date = new Date(asset.created_at * 1000).toLocaleDateString();
-    var meta = document.createElement('span');
-    meta.className = 'asset-meta';
-    var countSpan = document.createElement('span');
-    countSpan.className = 'asset-variant-count';
-    countSpan.textContent = String(asset.variant_count);
-    meta.appendChild(document.createTextNode(kind + ' · '));
-    meta.appendChild(countSpan);
-    meta.appendChild(document.createTextNode((asset.variant_count === 1 ? ' version · ' : ' versions · ') + date));
-
-    var deleteBtn = document.createElement('button');
-    deleteBtn.type = 'button';
-    deleteBtn.className = 'asset-delete-btn';
-    deleteBtn.textContent = 'Delete';
 
     var detailEl = document.createElement('div');
     detailEl.className = 'asset-detail';
@@ -245,6 +229,40 @@
       }
     });
 
+    return { expandBtn: expandBtn, detailEl: detailEl, getExpanded: function () { return expanded; },
+             setExpanded: function (v) { expanded = v; } };
+  }
+
+  function renderSummary(asset, base, bannerEl) {
+    var li = document.createElement('li');
+    li.className = 'asset-row';
+    li.setAttribute('data-id', String(asset.id));
+
+    var header = document.createElement('div');
+    header.className = 'asset-header';
+
+    var toggle = _buildExpandToggle(asset, base, bannerEl);
+    var expandBtn = toggle.expandBtn;
+    var detailEl = toggle.detailEl;
+
+    var kind = asset.has_pdf ? 'PDF' : asset.has_midi ? 'MIDI' : 'WAV';
+    var date = new Date(asset.created_at * 1000).toLocaleDateString();
+    var meta = document.createElement('span');
+    meta.className = 'asset-meta';
+    var countSpan = document.createElement('span');
+    countSpan.className = 'asset-variant-count';
+    countSpan.textContent = String(asset.variant_count);
+    meta.appendChild(document.createTextNode(kind + ' · '));
+    meta.appendChild(countSpan);
+    meta.appendChild(document.createTextNode((asset.variant_count === 1 ? ' version · ' : ' versions · ') + date));
+
+    var deleteBtn = document.createElement('button');
+    deleteBtn.type = 'button';
+    deleteBtn.className = 'asset-delete-btn';
+    deleteBtn.textContent = 'Delete';
+
+    var shareControls = _buildShareControls(asset, base);
+
     deleteBtn.addEventListener('click', function () {
       confirmDelete(asset.id, asset.title, li, base, globalThis.confirm, globalThis.alert);
     });
@@ -253,14 +271,21 @@
     header.appendChild(expandBtn);
     header.appendChild(meta);
     header.appendChild(omrSlot);
+    header.appendChild(shareControls.shareBtn);
     header.appendChild(deleteBtn);
+
+    var titleRow = document.createElement('div');
+    titleRow.className = 'asset-title-row';
+    titleRow.appendChild(shareControls.shareBadge);
+
     li.appendChild(header);
+    li.appendChild(titleRow);
     li.appendChild(detailEl);
 
     // Auto-expand if this row is the result of a MIDI keyboard upload.
     if (_pendingAutoExpandId !== null && asset.id === _pendingAutoExpandId) {
       _pendingAutoExpandId = null;
-      expanded = true;
+      toggle.setExpanded(true);
       expandBtn.setAttribute('aria-expanded', 'true');
       detailEl.hidden = false;
       expandAsset(asset.id, detailEl, expandBtn, base, bannerEl);
@@ -1540,6 +1565,205 @@
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Share modal
+  // ---------------------------------------------------------------------------
+
+  function _buildShareControls(asset, base) {
+    var shareBtn = document.createElement('button');
+    shareBtn.type = 'button';
+    shareBtn.className = 'asset-share-btn';
+    shareBtn.setAttribute('aria-label', 'Share ' + asset.title + ' with students');
+    shareBtn.textContent = 'Share';
+    shareBtn.addEventListener('click', function () {
+      openShareModal(asset.id, asset.title, base);
+    });
+
+    var shareBadge = document.createElement('span');
+    shareBadge.className = 'asset-share-badge';
+    shareBadge.setAttribute('data-share-badge', String(asset.id));
+    if (asset.share_count > 0) {
+      shareBadge.hidden = false;
+      shareBadge.textContent = 'Shared with ' + asset.share_count +
+        (asset.share_count === 1 ? ' student' : ' students');
+    } else {
+      shareBadge.hidden = true;
+    }
+    return { shareBtn: shareBtn, shareBadge: shareBadge };
+  }
+
+  function _renderShareCheckboxes(students, currentShareIds, bodyEl) {
+    bodyEl.textContent = '';
+    if (students.length === 0) {
+      var empty = document.createElement('p');
+      empty.textContent = 'No active students yet. Invite a student from the dashboard.';
+      bodyEl.appendChild(empty);
+      return;
+    }
+    var ul = document.createElement('ul');
+    ul.className = 'share-modal__student-list';
+    students.forEach(function (s) {
+      var li = document.createElement('li');
+      var label = document.createElement('label');
+      label.className = 'share-modal__student-label';
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = String(s.student_id);
+      cb.checked = currentShareIds.has(s.student_id);
+      var nameSpan = document.createElement('span');
+      nameSpan.textContent = s.display_name || s.email; // textContent — XSS guard
+      label.appendChild(cb);
+      label.appendChild(nameSpan);
+      li.appendChild(label);
+      ul.appendChild(li);
+    });
+    bodyEl.appendChild(ul);
+  }
+
+  function initShareModal() {
+    var dialog = document.getElementById('share-modal');
+    if (!dialog) return;
+
+    var cancelBtn = document.getElementById('share-modal-cancel');
+    var saveBtn = document.getElementById('share-modal-save');
+
+    if (cancelBtn) {
+      cancelBtn.addEventListener('click', function () { dialog.close(); });
+    }
+    dialog.addEventListener('cancel', function () { dialog.close(); });
+    if (saveBtn) {
+      saveBtn.addEventListener('click', saveShareModal);
+    }
+  }
+
+  function openShareModal(assetId, assetTitle, base) {
+    var dialog = document.getElementById('share-modal');
+    var titleEl = document.getElementById('share-modal-title');
+    var bodyEl = document.getElementById('share-modal-body');
+    var statusEl = document.getElementById('share-modal-status');
+    var saveBtn = document.getElementById('share-modal-save');
+    if (!dialog) return;
+
+    _shareModalAssetId = assetId;
+    _shareModalBase = base;
+
+    if (titleEl) titleEl.textContent = 'Share: ' + assetTitle; // textContent — XSS guard
+    if (bodyEl) bodyEl.textContent = 'Loading…';
+    if (statusEl) { statusEl.hidden = true; statusEl.textContent = ''; }
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save'; }
+
+    dialog.showModal();
+
+    Promise.all([
+      fetch(_studentsBase, { credentials: 'include' }).then(function (r) {
+        if (!r.ok) throw new Error('students ' + r.status);
+        return r.json();
+      }),
+      fetch(base + '/' + assetId + '/shares', { credentials: 'include' }).then(function (r) {
+        if (!r.ok) throw new Error('shares ' + r.status);
+        return r.json();
+      }),
+    ]).then(function (results) {
+      var students = (results[0] && results[0].students) || [];
+      var shares = results[1] || [];
+      var shareIds = new Set(shares.map(function (s) { return s.student_id; }));
+      _originalShareIds = shareIds;
+      if (bodyEl) _renderShareCheckboxes(students, shareIds, bodyEl);
+    }).catch(function (err) {
+      if (bodyEl) {
+        bodyEl.textContent = 'Could not load students: ' + err.message;
+      }
+    });
+  }
+
+  function saveShareModal() {
+    var dialog = document.getElementById('share-modal');
+    var bodyEl = document.getElementById('share-modal-body');
+    var statusEl = document.getElementById('share-modal-status');
+    var saveBtn = document.getElementById('share-modal-save');
+
+    if (!_shareModalAssetId || !_originalShareIds) return;
+
+    var checkboxes = bodyEl ? bodyEl.querySelectorAll('input[type=checkbox]') : [];
+    var tickedIds = new Set();
+    Array.prototype.forEach.call(checkboxes, function (cb) {
+      if (cb.checked) tickedIds.add(Number(cb.value));
+    });
+
+    // No-op: if ticked set equals _originalShareIds, close without any request.
+    if (tickedIds.size === _originalShareIds.size) {
+      var same = true;
+      tickedIds.forEach(function (id) { if (!_originalShareIds.has(id)) same = false; });
+      if (same) { if (dialog) dialog.close(); return; }
+    }
+
+    var newlyTicked = [];
+    tickedIds.forEach(function (id) { if (!_originalShareIds.has(id)) newlyTicked.push(id); });
+    var unticked = [];
+    _originalShareIds.forEach(function (id) { if (!tickedIds.has(id)) unticked.push(id); });
+
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
+    if (statusEl) { statusEl.hidden = true; statusEl.textContent = ''; }
+
+    var assetId = _shareModalAssetId;
+    var base = _shareModalBase;
+
+    // Chunk newlyTicked into batches of SHARE_BATCH_SIZE and send one POST per chunk.
+    var chunks = [];
+    for (var i = 0; i < newlyTicked.length; i += SHARE_BATCH_SIZE) {
+      chunks.push(newlyTicked.slice(i, i + SHARE_BATCH_SIZE));
+    }
+    var postRequests = chunks.map(function (chunk) {
+      return fetch(base + '/' + assetId + '/shares', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ student_ids: chunk }),
+      }).then(function (r) {
+        if (!r.ok) throw new Error('share POST ' + r.status);
+      });
+    });
+    var deleteRequests = unticked.map(function (id) {
+      return fetch(base + '/' + assetId + '/shares/' + id, {
+        method: 'DELETE',
+        credentials: 'include',
+      }).then(function (r) {
+        if (!r.ok) throw new Error('share DELETE ' + r.status);
+      });
+    });
+
+    Promise.all(postRequests.concat(deleteRequests)).then(function () {
+      var newCount = tickedIds.size;
+      var badge = document.querySelector('[data-share-badge="' + assetId + '"]');
+      if (badge) {
+        if (newCount > 0) {
+          badge.textContent = 'Shared with ' + newCount + (newCount === 1 ? ' student' : ' students');
+          badge.hidden = false;
+        } else {
+          badge.textContent = '';
+          badge.hidden = true;
+        }
+      }
+      if (dialog) dialog.close();
+    }).catch(function (err) {
+      if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save'; }
+      if (statusEl) {
+        statusEl.textContent = 'Save failed: ' + err.message;
+        statusEl.hidden = false;
+      }
+    });
+  }
+
+  function _resetShareModal() {
+    _shareModalAssetId = null;
+    _shareModalBase = null;
+    _originalShareIds = null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Synth modal
+  // ---------------------------------------------------------------------------
+
   function initSynthModal() {
     var dialog = document.getElementById('synth-modal');
     if (!dialog) return;
@@ -1583,11 +1807,13 @@
   function init() {
     var slug = location.pathname.replace(/^\/teach\//, '').replace(/\/library.*$/, '');
     BASE = '/teach/' + slug + '/library/assets';
+    _studentsBase = '/teach/' + slug + '/students';
     document.getElementById('back-link').href = '/teach/' + slug + '/dashboard';
     var bannerEl = document.getElementById('sidecar-banner');
     document.getElementById('sidecar-banner-close')
       .addEventListener('click', function () { hide503Banner(bannerEl); });
     initUpload(bannerEl);
+    initShareModal();
     initSynthModal();
     initScoreModal();
     initMidiRecording(bannerEl);
@@ -1632,6 +1858,14 @@
     initMidiRecording: initMidiRecording,
     startMidiCapture: startMidiCapture,
     stopMidiCapture: stopMidiCapture,
+    // Share modal
+    openShareModal: openShareModal,
+    saveShareModal: saveShareModal,
+    initShareModal: initShareModal,
+    _buildShareControls: _buildShareControls,
+    _renderShareCheckboxes: _renderShareCheckboxes,
+    _resetShareModal: _resetShareModal,
+    _setStudentsBase: function (url) { _studentsBase = url; },
     // Test-only hooks
     _setPendingAutoExpandId: function (id) { _pendingAutoExpandId = id; },
     _setModalState: function (s) {

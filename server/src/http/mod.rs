@@ -111,6 +111,11 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(teacher_invite::get_teacher_students))
         .route("/teach/:slug/students/:student_id/revoke",
             post(teacher_invite::post_revoke_student))
+        // Teacher invitation management (resend / cancel)
+        .route("/teach/:slug/students/invitations/:id/resend",
+            post(teacher_invite::post_resend_invitation))
+        .route("/teach/:slug/students/invitations/:id",
+            delete(teacher_invite::delete_invitation))
         // Teacher shares (accompaniment → student)
         .route("/teach/:slug/library/assets/:id/shares",
             get(teacher_shares::list_shares).post(teacher_shares::post_shares))

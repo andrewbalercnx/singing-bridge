@@ -3,8 +3,8 @@
 // Role: Verify asset CRUD, ownership isolation, token lifecycle, magic-byte rejection,
 //       upload cap enforcement (Content-Length and chunked transfer 413),
 //       media endpoint semantics (404 on unknown/expired tokens, no oracle),
-//       and DB-backed OMR queue enqueue/state machine semantics.
-// Last updated: Sprint 33 (2026-05-22) -- replace poll-URL OMR tests with DB-backed queue guards; queue_position_monotonicity (R1)
+//       DB-backed OMR queue enqueue/state machine semantics, and share_count aggregation.
+// Last updated: Sprint 35 (2026-05-22) -- share_count list tests added
 
 mod common;
 
@@ -1795,5 +1795,151 @@ async fn migration_backfill_done_rows() {
     let body: serde_json::Value = r.json().await.unwrap();
     assert_eq!(body["omr_state"], "not_started");
 
+    app.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// share_count on asset list (Sprint 35)
+// ---------------------------------------------------------------------------
+
+async fn seed_share_for_count(
+    app: &common::TestApp,
+    teacher_id: i64,
+    student_id: i64,
+    accompaniment_id: i64,
+) {
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    sqlx::query(
+        "INSERT INTO accompaniment_shares (accompaniment_id, student_id, shared_by, shared_at)
+         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+    )
+    .bind(accompaniment_id)
+    .bind(student_id)
+    .bind(teacher_id)
+    .bind(now)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn test_list_assets_share_count_zero_when_no_shares() {
+    let app = common::spawn_app().await;
+    let cookie = app.signup_teacher("sc0@test.com", "room-sc0").await;
+    upload_pdf_with_app(&app, &cookie).await;
+
+    let r = app.client
+        .get(app.url("/teach/room-sc0/library/assets"))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body: serde_json::Value = r.json().await.unwrap();
+    let items = body.as_array().unwrap();
+    assert!(!items.is_empty(), "need at least one asset");
+    for item in items {
+        assert_eq!(item["share_count"], 0, "share_count must be 0 when no shares exist");
+    }
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_list_assets_share_count_increments_with_each_share() {
+    let app = common::spawn_app().await;
+    let cookie = app.signup_teacher("sc1@test.com", "room-sc1").await;
+    let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-sc1'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let asset_id = upload_pdf_with_app(&app, &cookie).await;
+    let s1 = common::create_student_account(&app, "sc1_s1@test.com", "S1").await;
+    let s2 = common::create_student_account(&app, "sc1_s2@test.com", "S2").await;
+    common::create_teacher_student_relationship(&app, teacher_id, s1).await;
+    common::create_teacher_student_relationship(&app, teacher_id, s2).await;
+    seed_share_for_count(&app, teacher_id, s1, asset_id).await;
+    seed_share_for_count(&app, teacher_id, s2, asset_id).await;
+
+    let r = app.client
+        .get(app.url("/teach/room-sc1/library/assets"))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body: serde_json::Value = r.json().await.unwrap();
+    let items = body.as_array().unwrap();
+    let found = items.iter().find(|i| i["id"].as_i64() == Some(asset_id)).unwrap();
+    assert_eq!(found["share_count"], 2, "share_count must reflect both active shares");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_list_assets_share_count_not_inflated_by_duplicate_share_attempt() {
+    let app = common::spawn_app().await;
+    let cookie = app.signup_teacher("sc2@test.com", "room-sc2").await;
+    let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-sc2'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let asset_id = upload_pdf_with_app(&app, &cookie).await;
+    let s1 = common::create_student_account(&app, "sc2_s1@test.com", "S1Dup").await;
+    common::create_teacher_student_relationship(&app, teacher_id, s1).await;
+    // ON CONFLICT DO NOTHING means the second insert is a no-op; COUNT should still be 1.
+    seed_share_for_count(&app, teacher_id, s1, asset_id).await;
+    seed_share_for_count(&app, teacher_id, s1, asset_id).await;
+
+    let r = app.client
+        .get(app.url("/teach/room-sc2/library/assets"))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body: serde_json::Value = r.json().await.unwrap();
+    let items = body.as_array().unwrap();
+    let found = items.iter().find(|i| i["id"].as_i64() == Some(asset_id)).unwrap();
+    assert_eq!(found["share_count"], 1, "duplicate share must not inflate share_count");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_list_assets_share_count_excludes_revoked_student() {
+    let app = common::spawn_app().await;
+    let cookie = app.signup_teacher("sc3@test.com", "room-sc3").await;
+    let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-sc3'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let asset_id = upload_pdf_with_app(&app, &cookie).await;
+    let s_active = common::create_student_account(&app, "sc3_a@test.com", "ActiveSt").await;
+    let s_revoked = common::create_student_account(&app, "sc3_r@test.com", "RevokedSt").await;
+    common::create_teacher_student_relationship(&app, teacher_id, s_active).await;
+    // Insert the revoked student directly with status='revoked'.
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    sqlx::query(
+        "INSERT INTO teacher_students (teacher_id, student_id, invited_at, status)
+         VALUES ($1, $2, $3, 'revoked')",
+    )
+    .bind(teacher_id)
+    .bind(s_revoked)
+    .bind(now)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    seed_share_for_count(&app, teacher_id, s_active, asset_id).await;
+    seed_share_for_count(&app, teacher_id, s_revoked, asset_id).await;
+
+    let r = app.client
+        .get(app.url("/teach/room-sc3/library/assets"))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body: serde_json::Value = r.json().await.unwrap();
+    let items = body.as_array().unwrap();
+    let found = items.iter().find(|i| i["id"].as_i64() == Some(asset_id)).unwrap();
+    assert_eq!(found["share_count"], 1, "revoked student's share must not count in share_count");
     app.shutdown().await;
 }

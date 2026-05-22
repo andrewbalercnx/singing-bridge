@@ -120,6 +120,17 @@
       </div>
     </dialog>
 
+    <!-- Share modal — static skeleton; JS fills student list dynamically -->
+    <dialog id="share-modal" class="sb-dialog share-modal" aria-labelledby="share-modal-title">
+      <h2 id="share-modal-title" class="share-modal__title">Share with Students</h2>
+      <div id="share-modal-body"></div>
+      <p id="share-modal-status" class="share-modal__status" aria-live="polite" hidden></p>
+      <div class="share-modal__actions sb-mt-4">
+        <button type="button" id="share-modal-cancel" class="sb-btn sb-btn--ghost">Cancel</button>
+        <button type="button" id="share-modal-save" class="sb-btn">Save</button>
+      </div>
+    </dialog>
+
     <!-- Score modal — static skeleton; JS fills pages and wires audio -->
     <dialog id="score-modal" class="sb-dialog score-modal" aria-labelledby="score-modal-title">
       <div class="score-modal__header">

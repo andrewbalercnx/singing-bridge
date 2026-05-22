@@ -3,8 +3,8 @@
 //          synthesis modal (openSynthModal, submit, failure paths), synthesise validation,
 //          delete confirmation, 503 banner, rasterise, expandAsset, loadAssets,
 //          MIDI recording (encodeVlq, serializeMidi, handleMidiMessage, initMidiRecording,
-//          stopMidiCapture).
-// Last updated: Sprint 33 (2026-05-22) -- XSS guard fix, renderOmrSlot state tests, polling start/stop tests (R1)
+//          stopMidiCapture), share modal (openShareModal, saveShareModal, initShareModal).
+// Last updated: Sprint 35 (2026-05-22) -- share modal tests added
 
 'use strict';
 
@@ -2233,7 +2233,7 @@ test('renderSummary_auto_expands_when_pendingAutoExpandId_matches', async functi
   var header = li.children[0];
   var expandBtn = header.children[0];
   assert.equal(expandBtn._attrs['aria-expanded'], 'true');
-  assert.equal(li.children[1].hidden, false);
+  assert.equal(li.children[2].hidden, false);
 
   await new Promise(function (r) { setTimeout(r, 20); });
   assert.equal(expandFetchCalled, true);
@@ -2254,7 +2254,7 @@ test('renderSummary_does_not_auto_expand_non_matching_id', function () {
   var li = lib.renderSummary(asset, '/base', makeBannerEl());
   var expandBtn = li.children[0].children[0];
   assert.equal(expandBtn._attrs['aria-expanded'], 'false');
-  assert.equal(li.children[1].hidden, true);
+  assert.equal(li.children[2].hidden, true);
   lib._setPendingAutoExpandId(null); // cleanup
 });
 
@@ -2328,4 +2328,471 @@ test('startMidiCapture_stopMidiCapture_full_capture_roundtrip', async function (
   } finally {
     globalThis.document.getElementById = savedGetEl;
   }
+});
+
+// ---------------------------------------------------------------------------
+// Share modal tests (Sprint 35)
+// ---------------------------------------------------------------------------
+
+// Helper: make a share modal DOM environment and reset share state.
+function makeShareModalEnv() {
+  var elMap = {};
+  function makeDialogEl() {
+    var el = makeEl();
+    el.open = false;
+    el.showModal = function () { el.open = true; el.hidden = false; };
+    el.close = function () { el.open = false; el.hidden = true; };
+    return el;
+  }
+  elMap['share-modal'] = makeDialogEl();
+  elMap['share-modal-title'] = makeEl();
+  elMap['share-modal-body'] = makeEl();
+  elMap['share-modal-status'] = makeEl();
+  elMap['share-modal-save'] = makeEl();
+  elMap['share-modal-cancel'] = makeEl();
+  var savedGetEl = globalThis.document.getElementById;
+  globalThis.document.getElementById = function (id) { return elMap[id] || null; };
+  var savedQS = globalThis.document.querySelector;
+  globalThis.document.querySelector = function (sel) { return null; };
+  lib._resetShareModal();
+  lib._setStudentsBase('/teach/test/students');
+  return {
+    elMap: elMap,
+    restore: function () {
+      globalThis.document.getElementById = savedGetEl;
+      globalThis.document.querySelector = savedQS;
+      lib._resetShareModal();
+      lib._setStudentsBase('');
+    },
+  };
+}
+
+function settle(n) {
+  n = n || 4;
+  var p = Promise.resolve();
+  for (var i = 0; i < n; i++) {
+    p = p.then(function () { return new Promise(function (r) { setImmediate(r); }); });
+  }
+  return p;
+}
+
+test('renderSummary_badge_hidden_when_share_count_zero', function () {
+  var asset = { id: 1, title: 'Song', has_pdf: true, has_midi: false, variant_count: 0, share_count: 0, created_at: 0 };
+  var li = lib.renderSummary(asset, '/base', makeBannerEl());
+  var foundBadge = null;
+  function walk(node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.getAttribute && node.getAttribute('data-share-badge') === '1') { foundBadge = node; }
+    (node.children || []).forEach(walk);
+  }
+  walk(li);
+  assert.ok(foundBadge !== null, 'share badge element must be rendered');
+  assert.equal(foundBadge.hidden, true, 'share badge must be hidden when share_count = 0');
+});
+
+test('renderSummary_badge_visible_with_correct_count', function () {
+  var asset = { id: 2, title: 'Piece', has_pdf: true, has_midi: false, variant_count: 0, share_count: 3, created_at: 0 };
+  var li = lib.renderSummary(asset, '/base', makeBannerEl());
+  var foundBadge = null;
+  function walk(node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.getAttribute && node.getAttribute('data-share-badge') === '2') { foundBadge = node; }
+    (node.children || []).forEach(walk);
+  }
+  walk(li);
+  assert.ok(foundBadge !== null, 'share badge must be rendered');
+  assert.equal(foundBadge.hidden, false, 'share badge must be visible when share_count > 0');
+  assert.ok(foundBadge.textContent.indexOf('3') !== -1, 'badge text must include the count');
+  assert.ok(foundBadge.textContent.indexOf('student') !== -1, 'badge text must include "student"');
+});
+
+test('initShareModal_cancel_button_closes_dialog', function () {
+  var env = makeShareModalEnv();
+  lib.initShareModal();
+  assert.equal(env.elMap['share-modal'].open, false, 'dialog starts closed');
+  env.elMap['share-modal'].showModal();
+  assert.equal(env.elMap['share-modal'].open, true, 'dialog opened');
+  env.elMap['share-modal-cancel']._fire('click');
+  assert.equal(env.elMap['share-modal'].open, false, 'cancel button closes dialog');
+  env.restore();
+});
+
+test('initShareModal_save_button_calls_saveShareModal', async function () {
+  var env = makeShareModalEnv();
+  lib.initShareModal();
+  // saveShareModal is a no-op when _shareModalAssetId is null — no fetch needed.
+  var fetchCalled = false;
+  var savedFetch = globalThis.fetch;
+  globalThis.fetch = function () { fetchCalled = true; return Promise.resolve({ ok: true, json: function () { return Promise.resolve({}); } }); };
+  env.elMap['share-modal-save']._fire('click');
+  await settle(2);
+  assert.equal(fetchCalled, false, 'save on null state must be no-op (no fetch)');
+  globalThis.fetch = savedFetch;
+  env.restore();
+});
+
+test('initShareModal_escape_key_fires_cancel_event', function () {
+  var env = makeShareModalEnv();
+  lib.initShareModal();
+  env.elMap['share-modal'].showModal();
+  assert.equal(env.elMap['share-modal'].open, true);
+  env.elMap['share-modal']._fire('cancel');
+  assert.equal(env.elMap['share-modal'].open, false, 'cancel event (Escape) closes dialog');
+  env.restore();
+});
+
+test('openShareModal_renders_checkbox_per_student', async function () {
+  var env = makeShareModalEnv();
+  var studentsResp = { students: [
+    { student_id: 1, display_name: 'Alice', email: 'a@test.com' },
+    { student_id: 2, display_name: 'Bob', email: 'b@test.com' },
+  ]};
+  var sharesResp = [];
+  globalThis.fetch = function (url) {
+    if (url.indexOf('/students') !== -1) return Promise.resolve({ ok: true, json: function () { return Promise.resolve(studentsResp); } });
+    return Promise.resolve({ ok: true, json: function () { return Promise.resolve(sharesResp); } });
+  };
+  lib.openShareModal(10, 'Test Asset', '/teach/r/library/assets');
+  await settle(6);
+  var checkboxes = [];
+  function walk(node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'checkbox') checkboxes.push(node);
+    (node.children || []).forEach(walk);
+  }
+  walk(env.elMap['share-modal-body']);
+  assert.equal(checkboxes.length, 2, 'one checkbox per student');
+  delete globalThis.fetch;
+  env.restore();
+});
+
+test('openShareModal_preticks_shared_students', async function () {
+  var env = makeShareModalEnv();
+  var studentsResp = { students: [
+    { student_id: 1, display_name: 'Alice', email: 'a@test.com' },
+    { student_id: 2, display_name: 'Bob', email: 'b@test.com' },
+  ]};
+  var sharesResp = [{ student_id: 1 }]; // student 1 already shared
+  globalThis.fetch = function (url) {
+    if (url.indexOf('/students') !== -1) return Promise.resolve({ ok: true, json: function () { return Promise.resolve(studentsResp); } });
+    return Promise.resolve({ ok: true, json: function () { return Promise.resolve(sharesResp); } });
+  };
+  lib.openShareModal(11, 'Test', '/teach/r/library/assets');
+  await settle(6);
+  var checkboxes = [];
+  function walk(node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'checkbox') checkboxes.push(node);
+    (node.children || []).forEach(walk);
+  }
+  walk(env.elMap['share-modal-body']);
+  assert.equal(checkboxes.length, 2, 'two checkboxes');
+  var checkedIds = checkboxes.filter(function (cb) { return cb.checked; }).map(function (cb) { return Number(cb.value); });
+  assert.ok(checkedIds.indexOf(1) !== -1, 'student 1 must be pre-ticked');
+  var uncheckedIds = checkboxes.filter(function (cb) { return !cb.checked; }).map(function (cb) { return Number(cb.value); });
+  assert.ok(uncheckedIds.indexOf(2) !== -1, 'student 2 must be unticked');
+  delete globalThis.fetch;
+  env.restore();
+});
+
+test('openShareModal_empty_state_when_no_students', async function () {
+  var env = makeShareModalEnv();
+  globalThis.fetch = function (url) {
+    if (url.indexOf('/students') !== -1) return Promise.resolve({ ok: true, json: function () { return Promise.resolve({ students: [] }); } });
+    return Promise.resolve({ ok: true, json: function () { return Promise.resolve([]); } });
+  };
+  lib.openShareModal(12, 'Empty', '/teach/r/library/assets');
+  await settle(6);
+  var found = false;
+  function walk(node) {
+    if (!node || typeof node !== 'object') return;
+    if (typeof node.textContent === 'string' && node.textContent.indexOf('No active students') !== -1) found = true;
+    (node.children || []).forEach(walk);
+  }
+  walk(env.elMap['share-modal-body']);
+  assert.ok(found, 'empty state message must appear when no students');
+  delete globalThis.fetch;
+  env.restore();
+});
+
+test('openShareModal_shows_error_when_fetch_fails', async function () {
+  var env = makeShareModalEnv();
+  globalThis.fetch = function () { return Promise.reject(new Error('network fail')); };
+  lib.openShareModal(13, 'Fail', '/teach/r/library/assets');
+  await settle(6);
+  var bodyText = env.elMap['share-modal-body'].textContent;
+  assert.ok(bodyText.indexOf('Could not load') !== -1, 'error message must appear in modal body');
+  delete globalThis.fetch;
+  env.restore();
+});
+
+test('openShareModal_title_set_via_textContent', async function () {
+  var env = makeShareModalEnv();
+  globalThis.fetch = function () { return Promise.resolve({ ok: true, json: function () { return Promise.resolve({ students: [] }); } }); };
+  lib.openShareModal(14, 'My <Script> Title', '/teach/r/library/assets');
+  await settle(2);
+  assert.ok(env.elMap['share-modal-title'].textContent.indexOf('My <Script> Title') !== -1, 'title must be set via textContent');
+  delete globalThis.fetch;
+  env.restore();
+});
+
+test('openShareModal_student_name_rendered_via_textContent_not_innerHTML', async function () {
+  var env = makeShareModalEnv();
+  var payload = '<img src=x onerror="globalThis._xss_share=true">';
+  globalThis._xss_share = false;
+  var studentsResp = { students: [{ student_id: 99, display_name: payload, email: 'xss@test.com' }] };
+  globalThis.fetch = function (url) {
+    if (url.indexOf('/students') !== -1) return Promise.resolve({ ok: true, json: function () { return Promise.resolve(studentsResp); } });
+    return Promise.resolve({ ok: true, json: function () { return Promise.resolve([]); } });
+  };
+  lib.openShareModal(15, 'T', '/teach/r/library/assets');
+  await settle(6);
+  assert.equal(globalThis._xss_share, false, 'XSS payload in student name must not execute');
+  var found = false;
+  function walk(node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.textContent === payload) found = true;
+    (node.children || []).forEach(walk);
+  }
+  walk(env.elMap['share-modal-body']);
+  assert.ok(found, 'XSS payload must appear as raw textContent');
+  delete globalThis.fetch;
+  env.restore();
+});
+
+test('saveShareModal_calls_batch_post_for_newly_ticked', async function () {
+  var env = makeShareModalEnv();
+  // Set up state: 1 student, none originally shared.
+  var studentsResp = { students: [{ student_id: 5, display_name: 'New Share', email: 'ns@test.com' }] };
+  var postCalled = false;
+  globalThis.fetch = function (url, opts) {
+    if (url.indexOf('/students') !== -1 && (!opts || !opts.method)) return Promise.resolve({ ok: true, json: function () { return Promise.resolve(studentsResp); } });
+    if (opts && opts.method === 'POST' && url.indexOf('/shares') !== -1) {
+      postCalled = true;
+      return Promise.resolve({ ok: true, json: function () { return Promise.resolve({}); } });
+    }
+    if (url.indexOf('/shares') !== -1 && (!opts || !opts.method)) return Promise.resolve({ ok: true, json: function () { return Promise.resolve([]); } });
+    return Promise.resolve({ ok: true, json: function () { return Promise.resolve({}); } });
+  };
+  lib.openShareModal(20, 'Test', '/teach/r/library/assets');
+  await settle(6);
+  // Tick the checkbox.
+  var checkboxes = [];
+  function findCbs(node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'checkbox') checkboxes.push(node);
+    (node.children || []).forEach(findCbs);
+  }
+  findCbs(env.elMap['share-modal-body']);
+  assert.equal(checkboxes.length, 1, 'one checkbox');
+  checkboxes[0].checked = true;
+  // Override querySelectorAll to return the checkbox.
+  env.elMap['share-modal-body'].querySelectorAll = function () { return checkboxes; };
+  lib.saveShareModal();
+  await settle(6);
+  assert.ok(postCalled, 'POST must be called for newly ticked student');
+  delete globalThis.fetch;
+  env.restore();
+});
+
+test('saveShareModal_no_op_when_no_changes_skips_request_and_closes', async function () {
+  var env = makeShareModalEnv();
+  var studentsResp = { students: [{ student_id: 7, display_name: 'Alice', email: 'a@test.com' }] };
+  var fetchCount = 0;
+  globalThis.fetch = function (url, opts) {
+    fetchCount++;
+    if (url.indexOf('/students') !== -1 && (!opts || !opts.method)) return Promise.resolve({ ok: true, json: function () { return Promise.resolve(studentsResp); } });
+    if (url.indexOf('/shares') !== -1 && (!opts || !opts.method)) return Promise.resolve({ ok: true, json: function () { return Promise.resolve([{ student_id: 7 }]); } });
+    return Promise.resolve({ ok: true, json: function () { return Promise.resolve({}); } });
+  };
+  lib.openShareModal(21, 'T', '/teach/r/library/assets');
+  await settle(6);
+  var baseCount = fetchCount;
+  // Pretick matches originalShareIds (student 7 checked → same as original).
+  var checkboxes = [];
+  function findCbs(node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'checkbox') checkboxes.push(node);
+    (node.children || []).forEach(findCbs);
+  }
+  findCbs(env.elMap['share-modal-body']);
+  // checkboxes[0] should already be checked (student_id=7 in shares).
+  env.elMap['share-modal-body'].querySelectorAll = function () { return checkboxes; };
+  var dialogWasClosed = false;
+  var origClose = env.elMap['share-modal'].close;
+  env.elMap['share-modal'].close = function () { dialogWasClosed = true; origClose.call(env.elMap['share-modal']); };
+  lib.saveShareModal();
+  await settle(4);
+  assert.equal(fetchCount - baseCount, 0, 'no new fetch must be made when nothing changed');
+  assert.ok(dialogWasClosed, 'dialog must close on no-op save');
+  delete globalThis.fetch;
+  env.restore();
+});
+
+test('saveShareModal_calls_delete_for_unticked', async function () {
+  var env = makeShareModalEnv();
+  var studentsResp = { students: [{ student_id: 3, display_name: 'Bob', email: 'b@test.com' }] };
+  var deleteCalled = false;
+  globalThis.fetch = function (url, opts) {
+    if (url.indexOf('/students') !== -1 && (!opts || !opts.method)) return Promise.resolve({ ok: true, json: function () { return Promise.resolve(studentsResp); } });
+    if (url.indexOf('/shares') !== -1 && (!opts || !opts.method)) return Promise.resolve({ ok: true, json: function () { return Promise.resolve([{ student_id: 3 }]); } });
+    if (opts && opts.method === 'DELETE') { deleteCalled = true; return Promise.resolve({ ok: true, json: function () { return Promise.resolve({}); } }); }
+    return Promise.resolve({ ok: true, json: function () { return Promise.resolve({}); } });
+  };
+  lib.openShareModal(22, 'T', '/teach/r/library/assets');
+  await settle(6);
+  // Untick student 3 (was checked).
+  var checkboxes = [];
+  function findCbs(node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'checkbox') checkboxes.push(node);
+    (node.children || []).forEach(findCbs);
+  }
+  findCbs(env.elMap['share-modal-body']);
+  checkboxes.forEach(function (cb) { cb.checked = false; }); // untick all
+  env.elMap['share-modal-body'].querySelectorAll = function () { return checkboxes; };
+  lib.saveShareModal();
+  await settle(6);
+  assert.ok(deleteCalled, 'DELETE must be called for unticked student');
+  delete globalThis.fetch;
+  env.restore();
+});
+
+test('saveShareModal_updates_badge_text_and_visibility_on_success', async function () {
+  var env = makeShareModalEnv();
+  var badge = makeEl();
+  badge.setAttribute('data-share-badge', '30');
+  badge.hidden = true;
+  var savedQS = globalThis.document.querySelector;
+  globalThis.document.querySelector = function (sel) {
+    if (sel.indexOf('data-share-badge="30"') !== -1) return badge;
+    return null;
+  };
+  var studentsResp = { students: [{ student_id: 4, display_name: 'Carol', email: 'c@test.com' }] };
+  globalThis.fetch = function (url, opts) {
+    if (url.indexOf('/students') !== -1 && (!opts || !opts.method)) return Promise.resolve({ ok: true, json: function () { return Promise.resolve(studentsResp); } });
+    if (url.indexOf('/shares') !== -1 && (!opts || !opts.method)) return Promise.resolve({ ok: true, json: function () { return Promise.resolve([]); } });
+    return Promise.resolve({ ok: true, json: function () { return Promise.resolve({}); } });
+  };
+  lib.openShareModal(30, 'T', '/teach/r/library/assets');
+  await settle(6);
+  var checkboxes = [];
+  function findCbs(node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'checkbox') checkboxes.push(node);
+    (node.children || []).forEach(findCbs);
+  }
+  findCbs(env.elMap['share-modal-body']);
+  checkboxes.forEach(function (cb) { cb.checked = true; });
+  env.elMap['share-modal-body'].querySelectorAll = function () { return checkboxes; };
+  lib.saveShareModal();
+  await settle(6);
+  assert.equal(badge.hidden, false, 'badge must be visible after sharing 1 student');
+  assert.ok(badge.textContent.indexOf('1') !== -1, 'badge text must include count');
+  assert.ok(badge.textContent.indexOf('student') !== -1, 'badge text must include "student"');
+  globalThis.document.querySelector = savedQS;
+  delete globalThis.fetch;
+  env.restore();
+});
+
+test('saveShareModal_stays_open_and_shows_error_on_partial_failure', async function () {
+  var env = makeShareModalEnv();
+  var studentsResp = { students: [{ student_id: 6, display_name: 'Dan', email: 'd@test.com' }] };
+  globalThis.fetch = function (url, opts) {
+    if (url.indexOf('/students') !== -1 && (!opts || !opts.method)) return Promise.resolve({ ok: true, json: function () { return Promise.resolve(studentsResp); } });
+    if (url.indexOf('/shares') !== -1 && (!opts || !opts.method)) return Promise.resolve({ ok: true, json: function () { return Promise.resolve([]); } });
+    if (opts && opts.method === 'POST') return Promise.resolve({ ok: false, status: 500, json: function () { return Promise.resolve({}); } });
+    return Promise.resolve({ ok: true, json: function () { return Promise.resolve({}); } });
+  };
+  lib.openShareModal(31, 'T', '/teach/r/library/assets');
+  await settle(6);
+  var checkboxes = [];
+  function findCbs(node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'checkbox') checkboxes.push(node);
+    (node.children || []).forEach(findCbs);
+  }
+  findCbs(env.elMap['share-modal-body']);
+  checkboxes.forEach(function (cb) { cb.checked = true; });
+  env.elMap['share-modal-body'].querySelectorAll = function () { return checkboxes; };
+  lib.saveShareModal();
+  await settle(6);
+  assert.equal(env.elMap['share-modal'].open, true, 'dialog must stay open on failure');
+  assert.equal(env.elMap['share-modal-status'].hidden, false, 'error status must be visible');
+  assert.ok(env.elMap['share-modal-status'].textContent.indexOf('Save failed') !== -1, 'error message must say "Save failed"');
+  delete globalThis.fetch;
+  env.restore();
+});
+
+test('saveShareModal_exactly_50_newly_ticked_sends_single_chunk', async function () {
+  var env = makeShareModalEnv();
+  var students = [];
+  for (var i = 1; i <= 50; i++) {
+    students.push({ student_id: i, display_name: 'S' + i, email: 'u' + i + '@test.com' });
+  }
+  var studentsResp = { students: students };
+  var postBodies = [];
+  globalThis.fetch = function (url, opts) {
+    if (url.indexOf('/students') !== -1 && (!opts || !opts.method)) return Promise.resolve({ ok: true, json: function () { return Promise.resolve(studentsResp); } });
+    if (url.indexOf('/shares') !== -1 && (!opts || !opts.method)) return Promise.resolve({ ok: true, json: function () { return Promise.resolve([]); } });
+    if (opts && opts.method === 'POST') {
+      postBodies.push(JSON.parse(opts.body));
+      return Promise.resolve({ ok: true, json: function () { return Promise.resolve({}); } });
+    }
+    return Promise.resolve({ ok: true, json: function () { return Promise.resolve({}); } });
+  };
+  lib.openShareModal(40, 'T', '/teach/r/library/assets');
+  await settle(6);
+  var checkboxes = [];
+  function findCbs(node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'checkbox') checkboxes.push(node);
+    (node.children || []).forEach(findCbs);
+  }
+  findCbs(env.elMap['share-modal-body']);
+  checkboxes.forEach(function (cb) { cb.checked = true; });
+  env.elMap['share-modal-body'].querySelectorAll = function () { return checkboxes; };
+  lib.saveShareModal();
+  await settle(6);
+  assert.equal(postBodies.length, 1, 'exactly 50 newly ticked must send single chunk');
+  assert.equal(postBodies[0].student_ids.length, 50, 'single chunk must contain all 50 ids');
+  delete globalThis.fetch;
+  env.restore();
+});
+
+test('saveShareModal_sends_multiple_chunks_when_newly_ticked_exceeds_50', async function () {
+  var env = makeShareModalEnv();
+  var students = [];
+  for (var i = 1; i <= 55; i++) {
+    students.push({ student_id: i, display_name: 'S' + i, email: 'u' + i + '@test.com' });
+  }
+  var studentsResp = { students: students };
+  var postBodies = [];
+  globalThis.fetch = function (url, opts) {
+    if (url.indexOf('/students') !== -1 && (!opts || !opts.method)) return Promise.resolve({ ok: true, json: function () { return Promise.resolve(studentsResp); } });
+    if (url.indexOf('/shares') !== -1 && (!opts || !opts.method)) return Promise.resolve({ ok: true, json: function () { return Promise.resolve([]); } });
+    if (opts && opts.method === 'POST') {
+      postBodies.push(JSON.parse(opts.body));
+      return Promise.resolve({ ok: true, json: function () { return Promise.resolve({}); } });
+    }
+    return Promise.resolve({ ok: true, json: function () { return Promise.resolve({}); } });
+  };
+  lib.openShareModal(41, 'T', '/teach/r/library/assets');
+  await settle(6);
+  var checkboxes = [];
+  function findCbs(node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'checkbox') checkboxes.push(node);
+    (node.children || []).forEach(findCbs);
+  }
+  findCbs(env.elMap['share-modal-body']);
+  checkboxes.forEach(function (cb) { cb.checked = true; });
+  env.elMap['share-modal-body'].querySelectorAll = function () { return checkboxes; };
+  lib.saveShareModal();
+  await settle(6);
+  assert.equal(postBodies.length, 2, '55 newly ticked must send 2 chunks (50 + 5)');
+  var totalIds = postBodies.reduce(function (acc, b) { return acc + b.student_ids.length; }, 0);
+  assert.equal(totalIds, 55, 'total ids across chunks must be 55');
+  delete globalThis.fetch;
+  env.restore();
 });

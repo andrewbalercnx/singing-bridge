@@ -2,7 +2,7 @@
 <!--
   File: web/library.html
   Purpose: Teacher accompaniment library — upload, OMR flow, synthesise, manage variants.
-  Last updated: 2026-04-28 — restructure as topbar + container with sb-card sections.
+  Last updated: Sprint 33 (2026-05-22) -- Parts replaces Voices; Version replaces Variant in aria-label.
 -->
 <html lang="en">
 <head>
@@ -93,7 +93,7 @@
       <h2 id="synth-modal-title" class="synth-modal__title">Create Backing Track</h2>
 
       <div class="synth-modal__voices" hidden>
-        <p class="synth-modal__voices-label">Voices</p>
+        <p class="synth-modal__voices-label">Parts</p>
         <ul id="synth-modal-voice-list" class="synth-modal__voice-list"></ul>
         <p id="synth-modal-voices-error" class="error" hidden></p>
       </div>
@@ -127,7 +127,7 @@
         <button id="score-modal-close" type="button" class="sb-btn sb-btn--ghost score-modal__close" aria-label="Close">&#x2715;</button>
       </div>
       <div id="score-modal-audio-section" class="score-modal__audio-bar" hidden>
-        <select id="score-modal-variant-select" class="sb-select score-modal__variant-select" aria-label="Variant"></select>
+        <select id="score-modal-variant-select" class="sb-select score-modal__variant-select" aria-label="Version"></select>
         <div id="score-modal-audio-container" class="score-modal__audio-container"></div>
       </div>
       <div id="score-modal-pages" class="score-modal__pages"></div>

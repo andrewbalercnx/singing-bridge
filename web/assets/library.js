@@ -11,7 +11,7 @@
 //             MIDI port.name set via .textContent only (no innerHTML);
 //             serializeMidi is a pure function — no side effects, no DOM access;
 //             openSynthModal submit handler registered once at init — no listener accumulation.
-// Last updated: Sprint 33 (2026-05-22) -- View Score visible for any PDF; rasterises on first click if needed
+// Last updated: Sprint 33 (2026-05-22) -- plain-English UI labels: Read score, Update audio, versions, Parts
 
 (function (root, factory) {
   'use strict';
@@ -156,13 +156,13 @@
   function updateOmrSlot(el, asset) {
     if (asset.omr_state === 'queued') {
       el.className = 'omr-status-slot omr-status-slot--queued';
-      el.textContent = 'OMR queued';
+      el.textContent = 'Reading queued';
     } else if (asset.omr_state === 'running') {
       el.className = 'omr-status-slot omr-status-slot--running';
-      el.textContent = 'OMR running…';
+      el.textContent = 'Reading score…';
     } else if (asset.omr_state === 'failed') {
       el.className = 'omr-status-slot omr-status-slot--failed';
-      el.textContent = 'OMR failed — expand to retry';
+      el.textContent = 'Score reading failed — expand to retry';
     } else {
       el.className = 'omr-status-slot';
       el.textContent = '';
@@ -220,7 +220,7 @@
     countSpan.textContent = String(asset.variant_count);
     meta.appendChild(document.createTextNode(kind + ' · '));
     meta.appendChild(countSpan);
-    meta.appendChild(document.createTextNode((asset.variant_count === 1 ? ' variant · ' : ' variants · ') + date));
+    meta.appendChild(document.createTextNode((asset.variant_count === 1 ? ' version · ' : ' versions · ') + date));
 
     var deleteBtn = document.createElement('button');
     deleteBtn.type = 'button';
@@ -286,19 +286,20 @@
     omrBtn.className = 'omr-btn';
 
     if (omrState === 'queued') {
-      omrBtn.textContent = 'OMR queued\u2026';
+      omrBtn.textContent = 'Reading queued\u2026';
       omrBtn.disabled = true;
       section.classList.add('omr-queued-msg');
     } else if (omrState === 'running') {
-      omrBtn.textContent = 'OMR running\u2026';
+      omrBtn.textContent = 'Reading score\u2026';
       omrBtn.disabled = true;
       section.classList.add('omr-queued-msg');
     } else {
-      omrBtn.textContent = omrState === 'failed' ? 'Retry OMR' : 'Run OMR';
+      var initialLabel = omrState === 'failed' ? 'Retry' : omrState === 'done' ? 'Re\u2011read score' : 'Read score';
+      omrBtn.textContent = initialLabel;
       omrBtn.addEventListener('click', function () {
         omrBtn.disabled = true;
-        omrBtn.textContent = 'Queueing\u2026';
-        runOmr(id, omrBtn, statusEl, variantListEl, base, bannerEl, onRasterised, makeViewFn);
+        omrBtn.textContent = 'Starting\u2026';
+        runOmr(id, omrBtn, statusEl, variantListEl, base, bannerEl, onRasterised, makeViewFn, initialLabel);
       });
     }
 
@@ -375,7 +376,7 @@
           }
           // Pages not yet generated — rasterise on demand then open.
           assetScoreBtn.disabled = true;
-          assetScoreBtn.textContent = 'Rasterising…';
+          assetScoreBtn.textContent = 'Preparing…';
           rasterise(id, { textContent: '' }, base, bannerEl, function(freshDetail) {
             _detail = freshDetail;
             assetScoreBtn.textContent = 'View Score';
@@ -406,7 +407,7 @@
           newVariantBtn.type = 'button';
           newVariantBtn.className = 'new-variant-btn sb-btn sb-btn--ghost sb-mt-2';
           newVariantBtn.setAttribute('data-asset-id', String(id));
-          newVariantBtn.textContent = '+ New variant';
+          newVariantBtn.textContent = '+ New version';
           newVariantBtn.addEventListener('click', function () {
             openSynthModal(id, detail.parts && detail.parts.length > 0 ? detail.parts : null, true, variantListEl, null, base, bannerEl, detail.has_musicxml ? makeViewScoreFn : null);
           });
@@ -459,7 +460,7 @@
     newBtn.type = 'button';
     newBtn.className = 'new-variant-btn sb-btn sb-btn--ghost sb-mt-2';
     newBtn.setAttribute('data-asset-id', String(assetId));
-    newBtn.textContent = '+ New variant';
+    newBtn.textContent = '+ New version';
     newBtn.addEventListener('click', function () {
       openSynthModal(assetId, null, true, variantListEl, null, base, bannerEl);
     });
@@ -475,24 +476,24 @@
   // OMR flow (DB-backed queue)
   // ---------------------------------------------------------------------------
 
-  function runOmr(assetId, omrBtn, statusEl, variantListEl, base, bannerEl, onRasterised, makeViewFn) {
+  function runOmr(assetId, omrBtn, statusEl, variantListEl, base, bannerEl, onRasterised, makeViewFn, restoreLabel) {
     fetch(base + '/' + assetId + '/parts', { method: 'POST' })
       .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, status: r.status, data: d }; }); })
       .then(function (res) {
         if (res.status === 409) {
           // Already done \u2014 should not normally happen from the UI, but handle gracefully.
-          omrBtn.textContent = 'Already done';
+          omrBtn.textContent = 'Already read';
           return;
         }
         if (!res.ok) {
           omrBtn.disabled = false;
-          omrBtn.textContent = 'Run OMR';
+          omrBtn.textContent = restoreLabel || 'Read score';
           if (res.status === 503) show503Banner(bannerEl, res.data);
-          statusEl.textContent = (res.data && res.data.message) || 'OMR enqueue failed';
+          statusEl.textContent = (res.data && res.data.message) || 'Failed to start';
           return;
         }
         // 200 (already queued/running) or 202 (newly queued).
-        omrBtn.textContent = 'OMR queued\u2026';
+        omrBtn.textContent = 'Reading queued\u2026';
         omrBtn.disabled = true;
         // Update the list-row slot immediately (XSS-safe via textContent in updateOmrSlot).
         var row = document.querySelector('[data-id="' + assetId + '"]');
@@ -505,8 +506,8 @@
       })
       .catch(function (err) {
         omrBtn.disabled = false;
-        omrBtn.textContent = 'Run OMR';
-        statusEl.textContent = 'OMR failed: ' + err.message;
+        omrBtn.textContent = restoreLabel || 'Read score';
+        statusEl.textContent = 'Failed: ' + err.message;
       });
   }
 
@@ -539,7 +540,7 @@
       .then(function (res) {
         if (!res.ok) {
           if (res.status === 503) show503Banner(bannerEl, res.data);
-          statusEl.textContent = (res.data && res.data.message) || 'Rasterise failed';
+          statusEl.textContent = (res.data && res.data.message) || 'Failed to prepare score';
           if (onError) onError();
           return;
         }
@@ -553,7 +554,7 @@
         }
       })
       .catch(function (err) {
-        statusEl.textContent = 'Rasterise failed: ' + err.message;
+        statusEl.textContent = 'Failed to prepare score: ' + err.message;
         if (onError) onError();
       });
   }
@@ -585,7 +586,7 @@
       .then(function (res) {
         if (!res.ok) {
           if (res.status === 503) show503Banner(bannerEl, res.data);
-          if (statusEl) statusEl.textContent = (res.data && res.data.message) || 'Synthesise failed';
+          if (statusEl) statusEl.textContent = (res.data && res.data.message) || 'Audio creation failed';
           return;
         }
         var displayReq = {
@@ -608,7 +609,7 @@
         }
       })
       .catch(function (err) {
-        if (statusEl) statusEl.textContent = 'Synthesise failed: ' + err.message;
+        if (statusEl) statusEl.textContent = 'Audio creation failed: ' + err.message;
       });
   }
 
@@ -645,7 +646,7 @@
       var resynBtn = document.createElement('button');
       resynBtn.type = 'button';
       resynBtn.className = 'variant-resynth-btn';
-      resynBtn.textContent = 'Re-synthesise';
+      resynBtn.textContent = 'Update audio';
       resynBtn.addEventListener('click', function () {
         synthesiseFn({
           label: variant.label,
@@ -670,7 +671,7 @@
         var retryBtn = document.createElement('button');
         retryBtn.type = 'button';
         retryBtn.className = 'variant-score-btn variant-score-btn--retry';
-        retryBtn.textContent = 'Retry Score';
+        retryBtn.textContent = 'Retry';
         retryBtn.addEventListener('click', function () {
           retryBtn.disabled = true;
           retryBtn.textContent = 'Retrying\u2026';
@@ -679,15 +680,15 @@
             .then(function (res) {
               if (!res.ok) {
                 retryBtn.disabled = false;
-                retryBtn.textContent = 'Retry Score';
+                retryBtn.textContent = 'Retry';
                 return;
               }
               // Replace the retry button with a "rendering" indicator while polling.
-              retryBtn.replaceWith(document.createTextNode('Score rendering\u2026'));
+              retryBtn.replaceWith(document.createTextNode('Preparing score view\u2026'));
             })
             .catch(function () {
               retryBtn.disabled = false;
-              retryBtn.textContent = 'Retry Score';
+              retryBtn.textContent = 'Retry';
             });
         });
         li.appendChild(retryBtn);
@@ -695,7 +696,7 @@
         // pending or rendering — informational text only
         var renderingText = document.createElement('span');
         renderingText.className = 'variant-score-rendering';
-        renderingText.textContent = 'Score rendering\u2026';
+        renderingText.textContent = 'Preparing score view\u2026';
         li.appendChild(renderingText);
       }
     }
@@ -1477,14 +1478,14 @@
       var checked = voicesSection.querySelectorAll('input[type=checkbox]:checked');
       if (!_modalHasMidi && checked.length === 0) {
         // Only mandatory when this is the first synthesis (no MIDI yet).
-        if (voicesError) { voicesError.textContent = 'Select at least one voice'; voicesError.hidden = false; }
+        if (voicesError) { voicesError.textContent = 'Select at least one part'; voicesError.hidden = false; }
         return;
       }
       checked.forEach(function (cb) { checkedIndices.push(Number(cb.value)); });
     }
 
     submitBtn.disabled = true;
-    submitBtn.textContent = 'Synthesising\u2026';
+    submitBtn.textContent = 'Creating audio\u2026';
 
     // Build the request object. Include part_indices when the voice picker is visible
     // so the server can extract a fresh per-variant MIDI for this part combination.

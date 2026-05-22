@@ -8,7 +8,7 @@
 //             AcsMailer derives HMAC-SHA256 request signature per ACS docs;
 //             connection string is never logged. send_student_invite logs the
 //             recipient email only — the raw claim URL is not logged.
-// Last updated: Sprint 32a (2026-05-21) -- send_student_invite method; send_student_login deferred to 32B
+// Last updated: Sprint 33 (2026-05-22) -- send_student_login impl; MAIL_SUBJECT_STUDENT_LOGIN constant
 
 use std::path::{Path, PathBuf};
 

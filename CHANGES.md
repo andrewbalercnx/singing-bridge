@@ -11,6 +11,29 @@
 > **Commit:** `<sha>`
 > ```
 
+## Sprint 33: DB-backed OMR job queue — 2026-05-22
+
+**Files changed:**
+- `server/migrations/0017_omr_state.sql` — omr_state, omr_queued_at, omr_started_at, omr_finished_at, omr_error columns; backfill done for existing musicxml rows
+- `server/src/omr_worker.rs` — run_omr_worker, tick_once, claim_one (SKIP LOCKED), finalize, reap_stuck, sanitize_error
+- `server/src/state.rs` — omr_worker_handle: OnceLock<JoinHandle<()>> replacing in-memory DashMap
+- `server/src/http/library.rs` — post_parts enqueues to DB; map_omr_fields; queue_position helper
+- `server/src/auth/mailer.rs` — send_student_login, MAIL_SUBJECT_STUDENT_LOGIN constant
+- `server/src/auth/mod.rs` — pub mod student_login declaration
+- `server/src/cleanup.rs` — student_login_attempts row pruning (24h retention)
+- `server/src/http/student_portal.rs` — tracing::warn for rate-limit DB errors
+- `server/tests/omr_worker.rs` — 9 worker integration guards
+- `server/tests/health.rs` — 3 healthz worker probe guards
+- `server/tests/http_library.rs` — queue_position_monotonicity + 8 Sprint 33 enqueue guards
+- `server/tests/http_student_portal.rs` — fixed always-true hash assertion; test helpers
+- `server/tests/common/mod.rs` — seed_omr_state, run_one_worker_tick, latest_mail_by_kind, issue_login_token_for, insert_recording_* helpers
+- `web/assets/library.js` — list polling (startListPolling/stopListPolling), renderOmrSlot, updateOmrSlot; removed localStorage polling
+- `web/assets/tests/library.test.js` — XSS guard, renderOmrSlot state tests, polling start/stop guards
+- `knowledge/architecture/accompaniment.md` — OMR queue state machine and endpoint documentation
+- `knowledge/runbook/deploy.md` — Sprint 33 migration note
+
+**Commit:** `397a66c`
+
 ## Sprint 32a: Student accounts + invitation backend — 2026-05-21
 
 **Files changed:**

@@ -383,6 +383,45 @@ async fn test_student_upload_too_long_title_400() {
     app.shutdown().await;
 }
 
+#[tokio::test]
+async fn test_student_upload_title_exactly_255_bytes_ok() {
+    let app = common::spawn_app().await;
+    let student_id = common::create_student_account(&app, "t255@test.com", "T255").await;
+    let cookie = common::issue_student_session(&app, student_id).await;
+    let wav_body = make_wav_body();
+    let title_255 = "a".repeat(255); // exactly at the limit
+    let r = app.client
+        .post(app.url("/api/student/library/upload"))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .header("x-title", &title_255)
+        .body(wav_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201, "255-byte X-Title should be accepted");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_student_upload_title_multibyte_overflow_400() {
+    // "é" is 2 UTF-8 bytes; 128 × "é" = 256 bytes > 255-byte limit.
+    let app = common::spawn_app().await;
+    let student_id = common::create_student_account(&app, "tmulti@test.com", "TMulti").await;
+    let cookie = common::issue_student_session(&app, student_id).await;
+    let wav_body = make_wav_body();
+    let title_multibyte = "é".repeat(128); // 256 bytes, 128 chars
+    let r = app.client
+        .post(app.url("/api/student/library/upload"))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .header("x-title", &title_multibyte)
+        .body(wav_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400, "256-byte multibyte X-Title should return 400");
+    app.shutdown().await;
+}
+
 // -------------------------------------------------------------------------
 // GET /api/student/library/own
 // -------------------------------------------------------------------------
@@ -1403,8 +1442,10 @@ async fn test_student_list_shared_variant_cap_at_20() {
     .fetch_one(&app.state.db)
     .await
     .unwrap();
-    // Insert 25 variants
-    for i in 0..25 {
+    // Insert 25 variants with distinct created_at so ORDER BY DESC is deterministic.
+    // v0 (created_at=now) is oldest; v24 (created_at=now+24) is newest.
+    // ORDER BY created_at DESC LIMIT 20 returns v24..v5 — the oldest 5 (v0..v4) are excluded.
+    for i in 0i64..25 {
         let blob_key = format!("cap20-wav-{i}");
         app.state
             .blob
@@ -1418,7 +1459,7 @@ async fn test_student_list_shared_variant_cap_at_20() {
         .bind(acc_id)
         .bind(format!("v{i}"))
         .bind(&blob_key)
-        .bind(now)
+        .bind(now + i)
         .execute(&app.state.db)
         .await
         .unwrap();
@@ -1435,7 +1476,17 @@ async fn test_student_list_shared_variant_cap_at_20() {
     let items = body["shared"].as_array().unwrap();
     let item = items.iter().find(|i| i["accompaniment_id"].as_i64() == Some(acc_id)).unwrap();
     let variants = item["variants"].as_array().unwrap();
-    assert!(variants.len() <= 20, "should return at most 20 variants, got {}", variants.len());
+    // Exactly 20 variants returned (the newest 20).
+    assert_eq!(variants.len(), 20, "should return exactly 20 variants, got {}", variants.len());
+    // Newest-first: v24 first, v5 last.
+    assert_eq!(variants[0]["label"].as_str().unwrap(), "v24", "first variant should be newest");
+    assert_eq!(variants[19]["label"].as_str().unwrap(), "v5", "last variant should be 20th newest");
+    // The 5 oldest variants (v0..v4) must not appear.
+    let labels: Vec<&str> = variants.iter().map(|v| v["label"].as_str().unwrap()).collect();
+    for old_i in 0..5i64 {
+        let lbl = format!("v{old_i}");
+        assert!(!labels.contains(&lbl.as_str()), "old variant {lbl} should not appear when cap=20");
+    }
     app.shutdown().await;
 }
 
@@ -2546,9 +2597,9 @@ async fn test_cleanup_blob_delete_error_preserves_blob_key() {
 
 #[tokio::test]
 async fn test_cleanup_grace_period_exact_boundary_not_purged() {
-    // At exactly deleted_at = now - STUDENT_BLOB_GRACE_SECS the row is NOT past
-    // the cutoff and must NOT be purged.
-    // STUDENT_BLOB_GRACE_SECS = 30 * 86_400 (will be declared pub(crate) in cleanup.rs)
+    // A row deleted 10 seconds BEFORE the grace cutoff must NOT be purged.
+    // Using a 10-second margin rather than exact boundary avoids wall-clock skew
+    // between test setup and cleanup execution.
     const STUDENT_BLOB_GRACE_SECS: i64 = 30 * 86_400;
     let app = common::spawn_app().await;
     let student_id = common::create_student_account(&app, "cgraceb@test.com", "CGraceB").await;
@@ -2559,8 +2610,8 @@ async fn test_cleanup_grace_period_exact_boundary_not_purged() {
         .await
         .unwrap();
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    // Exactly at boundary: deleted_at == now - STUDENT_BLOB_GRACE_SECS (not past it)
-    let boundary_deleted = now - STUDENT_BLOB_GRACE_SECS;
+    // 10 seconds inside the grace period: not yet eligible for purge.
+    let safe_deleted = now - STUDENT_BLOB_GRACE_SECS + 10;
     let (asset_id,): (i64,) = sqlx::query_as(
         "INSERT INTO student_assets (student_id, title, mime_type, file_size_bytes, blob_key, created_at, deleted_at)
          VALUES ($1, 'boundary', 'audio/wav', 100, $2, $3, $4) RETURNING id",
@@ -2568,7 +2619,7 @@ async fn test_cleanup_grace_period_exact_boundary_not_purged() {
     .bind(student_id)
     .bind(blob_key)
     .bind(now)
-    .bind(boundary_deleted)
+    .bind(safe_deleted)
     .fetch_one(&app.state.db)
     .await
     .unwrap();
@@ -2583,7 +2634,127 @@ async fn test_cleanup_grace_period_exact_boundary_not_purged() {
     assert_eq!(
         blob_key_after.as_deref(),
         Some(blob_key),
-        "row at exact boundary should NOT be purged"
+        "row inside grace period should NOT be purged"
     );
+    app.shutdown().await;
+}
+
+// -------------------------------------------------------------------------
+// F103 regression: malformed accompaniment_shares rows
+// (shared_by != accompaniment.teacher_id) must be excluded
+// -------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_student_list_shared_malformed_share_excluded() {
+    // Teacher A owns the accompaniment; teacher B inserts a share row claiming shared_by=B.
+    // The shared_by=B != a.teacher_id=A predicate must exclude this malformed row.
+    let app = common::spawn_app().await;
+    let _ta_cookie = app.signup_teacher("ta_malform@test.com", "room-malform-a").await;
+    let teacher_a: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-malform-a'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let _tb_cookie = app.signup_teacher("tb_malform@test.com", "room-malform-b").await;
+    let teacher_b: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-malform-b'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let sid = common::create_student_account(&app, "malform_s@test.com", "MalformS").await;
+    let cookie = common::issue_student_session(&app, sid).await;
+    // Student has active relationship with teacher B (not A).
+    common::create_teacher_student_relationship(&app, teacher_b, sid).await;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    // Accompaniment is owned by teacher A.
+    let (acc_id,): (i64,) = sqlx::query_as(
+        "INSERT INTO accompaniments (teacher_id, title, created_at) VALUES ($1, 'Malformed', $2) RETURNING id",
+    )
+    .bind(teacher_a)
+    .bind(now)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    // Malformed share: shared_by = teacher_b, but accompaniment belongs to teacher_a.
+    sqlx::query(
+        "INSERT INTO accompaniment_shares (accompaniment_id, student_id, shared_by, shared_at)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(acc_id)
+    .bind(sid)
+    .bind(teacher_b)
+    .bind(now)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let r = app.client
+        .get(app.url("/api/student/library/shared"))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body: serde_json::Value = r.json().await.unwrap();
+    let items = body["shared"].as_array().unwrap();
+    let found = items.iter().any(|i| i["accompaniment_id"].as_i64() == Some(acc_id));
+    assert!(!found, "malformed share (shared_by != owner) must not appear in shared list");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_student_shared_token_malformed_share_404() {
+    // Same setup: teacher B has a share row for teacher A's accompaniment. Token endpoint must 404.
+    let app = common::spawn_app().await;
+    let _ta_cookie = app.signup_teacher("ta_tok_mf@test.com", "room-tok-mf-a").await;
+    let teacher_a: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-tok-mf-a'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let _tb_cookie = app.signup_teacher("tb_tok_mf@test.com", "room-tok-mf-b").await;
+    let teacher_b: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-tok-mf-b'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let sid = common::create_student_account(&app, "mftok_s@test.com", "MFTokS").await;
+    let cookie = common::issue_student_session(&app, sid).await;
+    common::create_teacher_student_relationship(&app, teacher_b, sid).await;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let (acc_id,): (i64,) = sqlx::query_as(
+        "INSERT INTO accompaniments (teacher_id, title, created_at) VALUES ($1, 'MFTok', $2) RETURNING id",
+    )
+    .bind(teacher_a)
+    .bind(now)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    let blob_key = "mftok-wav";
+    app.state.blob.put(blob_key, Box::pin(std::io::Cursor::new(b"fake" as &[u8]))).await.unwrap();
+    let (var_id,): (i64,) = sqlx::query_as(
+        "INSERT INTO accompaniment_variants (accompaniment_id, label, wav_blob_key, tempo_pct, transpose_semitones, respect_repeats, created_at)
+         VALUES ($1, 'v1', $2, 100, 0, 0, $3) RETURNING id",
+    )
+    .bind(acc_id)
+    .bind(blob_key)
+    .bind(now)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    // Malformed share: shared_by = teacher_b, but accompaniment belongs to teacher_a.
+    sqlx::query(
+        "INSERT INTO accompaniment_shares (accompaniment_id, student_id, shared_by, shared_at)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(acc_id)
+    .bind(sid)
+    .bind(teacher_b)
+    .bind(now)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    let r = app.client
+        .get(app.url(&format!("/api/student/library/shared/{acc_id}/token?variant_id={var_id}")))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404, "malformed share (shared_by != owner) token endpoint must return 404");
     app.shutdown().await;
 }

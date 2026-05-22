@@ -10,8 +10,9 @@
 // Invariants: All endpoints require valid sb_student_session cookie.
 //             Content-Type header is ignored; magic bytes are the sole arbiter.
 //             Media tokens issued with 300s TTL and no-cache flag set.
-//             GET /api/student/library/shared: max 200 accompaniments, 20 variants each.
-//             Only non-deleted, active-shared accompaniments with wav_blob_key appear.
+//             list_student_own: max 200 assets; rows with null blob_key excluded.
+//             list_student_shared: max 200 accompaniments, 20 variants each (newest DESC).
+//             shared_by must match accompaniment.teacher_id; variants with null wav_blob_key excluded.
 // Last updated: Sprint 34 (2026-05-22) -- initial implementation
 
 use std::sync::Arc;
@@ -209,7 +210,7 @@ pub(crate) async fn post_student_upload(
         .map_err(|e| AppError::Internal(e.to_string().into()))?;
 
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let (id,): (i64,) = sqlx::query_as(
+    let insert_result = sqlx::query_as::<_, (i64,)>(
         "INSERT INTO student_assets (student_id, title, mime_type, file_size_bytes, duration_s, blob_key, created_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
     )
@@ -221,7 +222,16 @@ pub(crate) async fn post_student_upload(
     .bind(&blob_key)
     .bind(now)
     .fetch_one(&state.db)
-    .await?;
+    .await;
+    let (id,) = match insert_result {
+        Ok(row) => row,
+        Err(e) => {
+            if let Err(be) = state.blob.delete(&blob_key).await {
+                tracing::warn!(blob_key, error = %be, "failed to clean orphaned blob after DB insert failure");
+            }
+            return Err(e.into());
+        }
+    };
 
     Ok((
         StatusCode::CREATED,
@@ -262,7 +272,8 @@ pub(crate) async fn list_student_own(
             "SELECT id, title, mime_type, file_size_bytes, duration_s, created_at, blob_key
              FROM student_assets
              WHERE student_id = $1 AND deleted_at IS NULL
-             ORDER BY created_at DESC",
+             ORDER BY created_at DESC
+             LIMIT 200",
         )
         .bind(student_id.0)
         .fetch_all(&state.db)
@@ -376,7 +387,9 @@ pub(crate) async fn list_student_shared(
     let student_id = require_student_auth(&state, &headers).await?;
 
     // Fetch up to 200 accompaniments shared to this student via active teacher relationships.
+    // shared_by must match accompaniment.teacher_id to guard against malformed share rows.
     // Ordered by shared_at DESC so most-recently shared items appear first.
+    // Worst-case: 200 accompaniments × 20 variants = 4000 tokens issued per call (LRU eviction by design).
     let acc_rows: Vec<(i64, String, Option<String>, String, i64)> = sqlx::query_as(
         "SELECT a.id, a.title, a.page_blob_keys_json, t.email, s.shared_at
          FROM accompaniment_shares s
@@ -387,6 +400,7 @@ pub(crate) async fn list_student_shared(
          WHERE s.student_id = $1
            AND a.deleted_at IS NULL
            AND ts.status = 'active'
+           AND s.shared_by = a.teacher_id
          ORDER BY s.shared_at DESC
          LIMIT 200",
     )
@@ -406,27 +420,7 @@ pub(crate) async fn list_student_shared(
             })
             .unwrap_or(false);
 
-        let variant_rows: Vec<(i64, Option<String>, String, i32, i32)> = sqlx::query_as(
-            "SELECT id, wav_blob_key, label, tempo_pct, transpose_semitones
-             FROM accompaniment_variants
-             WHERE accompaniment_id = $1
-               AND deleted_at IS NULL
-               AND wav_blob_key IS NOT NULL
-             ORDER BY created_at ASC
-             LIMIT 20",
-        )
-        .bind(acc_id)
-        .fetch_all(&state.db)
-        .await?;
-
-        let variants: Vec<SharedVariant> = variant_rows
-            .into_iter()
-            .filter_map(|(id, wav_blob_key_opt, label, tempo_pct, _transpose_semitones)| {
-                let wav_blob_key = wav_blob_key_opt?;
-                let wav_token = state.media_tokens.insert(wav_blob_key, STUDENT_TOKEN_TTL, true);
-                Some(SharedVariant { variant_id: id, label, tempo_pct, wav_token })
-            })
-            .collect();
+        let variants = fetch_shared_variants(&state, acc_id).await?;
 
         shared.push(SharedAccompaniment {
             accompaniment_id: acc_id,
@@ -443,6 +437,32 @@ pub(crate) async fn list_student_shared(
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
         Json(serde_json::json!({ "shared": shared })),
     ).into_response())
+}
+
+/// Fetch up to 20 variants for a given accompaniment, newest first.
+/// Variants with null wav_blob_key are excluded.
+async fn fetch_shared_variants(state: &AppState, acc_id: i64) -> Result<Vec<SharedVariant>> {
+    let rows: Vec<(i64, Option<String>, String, i32)> = sqlx::query_as(
+        "SELECT id, wav_blob_key, label, tempo_pct
+         FROM accompaniment_variants
+         WHERE accompaniment_id = $1
+           AND deleted_at IS NULL
+           AND wav_blob_key IS NOT NULL
+         ORDER BY created_at DESC
+         LIMIT 20",
+    )
+    .bind(acc_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, wav_blob_key_opt, label, tempo_pct)| {
+            let wav_blob_key = wav_blob_key_opt?;
+            let wav_token = state.media_tokens.insert(wav_blob_key, STUDENT_TOKEN_TTL, true);
+            Some(SharedVariant { variant_id: id, label, tempo_pct, wav_token })
+        })
+        .collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -463,6 +483,7 @@ pub(crate) async fn get_student_shared_token(
     let student_id = require_student_auth(&state, &headers).await?;
 
     // Verify the student has an active share for this accompaniment and it is not deleted.
+    // shared_by must match accompaniment.teacher_id to guard against malformed share rows.
     let share: Option<(i64,)> = sqlx::query_as(
         "SELECT s.accompaniment_id
          FROM accompaniment_shares s
@@ -472,7 +493,8 @@ pub(crate) async fn get_student_shared_token(
          WHERE s.accompaniment_id = $1
            AND s.student_id = $2
            AND ts.status = 'active'
-           AND a.deleted_at IS NULL",
+           AND a.deleted_at IS NULL
+           AND s.shared_by = a.teacher_id",
     )
     .bind(accompaniment_id)
     .bind(student_id.0)
@@ -693,16 +715,14 @@ mod tests {
     #[test]
     fn test_parse_mp3_duration_fallback_from_bitrate() {
         // No ID3 tag; plain MP3 frame header: FF FB 90 00
-        // 0xFB = MPEG1 Layer3; 0x90 => bitrate index 9 = 128kbps
-        // buf.len() * 8 / 128000 should give approximate seconds
-        let frame_bytes: u32 = 128_000; // 1 second at 128kbps
-        let mut buf = vec![0u8; frame_bytes as usize];
+        // 0xFB = MPEG1 Layer3; 0x90 => bitrate index 9 = 128kbps = 128_000 bps
+        // duration_s = buf.len() * 8 / 128_000 = 128_000 * 8 / 128_000 = 8 seconds
+        let mut buf = vec![0u8; 128_000];
         buf[0] = 0xFF;
         buf[1] = 0xFB;
         buf[2] = 0x90; // bitrate index 9 = 128kbps, 44100Hz
         buf[3] = 0x00;
-        let result = parse_mp3_duration(&buf);
-        assert!(result.is_some(), "should return Some duration from bitrate fallback");
+        assert_eq!(parse_mp3_duration(&buf), Some(8));
     }
 
     #[test]

@@ -9,6 +9,7 @@
 //             SB_DATABASE_URL is always required (no fallback) — server refuses to start without it.
 //             Secure cookie flag only omitted when dev=true.
 //             accomp_upload_max_bytes: 1..=200 MB in prod (SB_UPLOAD_MAX_BYTES env var).
+//             student_upload_max_bytes: 1 MB..=500 MB in prod (SB_STUDENT_UPLOAD_MAX_BYTES env var).
 //             migrate_url (SB_MIGRATE_URL) must include sslmode=verify-full in prod if set.
 // Last updated: Sprint 27 (2026-05-20) -- SB_UPLOAD_MAX_BYTES configurable; migrate URL TLS check
 
@@ -20,6 +21,8 @@ use crate::auth::secret::SecretString;
 
 const DEFAULT_ACCOMP_UPLOAD_MAX_BYTES: u64 = 50 * 1024 * 1024; // 50 MB
 const ACCOMP_UPLOAD_CEILING_BYTES: u64 = 200 * 1024 * 1024; // 200 MB ceiling
+const STUDENT_UPLOAD_FLOOR_BYTES: u64 = 1024 * 1024; // 1 MB minimum
+const STUDENT_UPLOAD_CEILING_BYTES: u64 = 500 * 1024 * 1024; // 500 MB ceiling
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -434,6 +437,19 @@ fn validate_prod_config(c: &Config) -> Result<(), ConfigError> {
             format!("must not exceed {} bytes (200 MB)", ACCOMP_UPLOAD_CEILING_BYTES),
         ));
     }
+    // Student upload cap: 1 MB floor, 500 MB ceiling.
+    if c.student_upload_max_bytes < STUDENT_UPLOAD_FLOOR_BYTES {
+        return Err(ConfigError::Invalid(
+            "SB_STUDENT_UPLOAD_MAX_BYTES",
+            format!("must be at least {} bytes (1 MB)", STUDENT_UPLOAD_FLOOR_BYTES),
+        ));
+    }
+    if c.student_upload_max_bytes > STUDENT_UPLOAD_CEILING_BYTES {
+        return Err(ConfigError::Invalid(
+            "SB_STUDENT_UPLOAD_MAX_BYTES",
+            format!("must not exceed {} bytes (500 MB)", STUDENT_UPLOAD_CEILING_BYTES),
+        ));
+    }
     Ok(())
 }
 
@@ -674,6 +690,36 @@ mod tests {
     fn prod_upload_max_at_ceiling_passes() {
         let mut c = prod_base(true);
         c.accomp_upload_max_bytes = ACCOMP_UPLOAD_CEILING_BYTES;
+        assert!(validate_prod_config(&c).is_ok());
+    }
+
+    #[test]
+    fn prod_student_upload_max_below_floor_errors() {
+        let mut c = prod_base(true);
+        c.student_upload_max_bytes = STUDENT_UPLOAD_FLOOR_BYTES - 1;
+        let err = validate_prod_config(&c).unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid("SB_STUDENT_UPLOAD_MAX_BYTES", _)));
+    }
+
+    #[test]
+    fn prod_student_upload_max_over_ceiling_errors() {
+        let mut c = prod_base(true);
+        c.student_upload_max_bytes = STUDENT_UPLOAD_CEILING_BYTES + 1;
+        let err = validate_prod_config(&c).unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid("SB_STUDENT_UPLOAD_MAX_BYTES", _)));
+    }
+
+    #[test]
+    fn prod_student_upload_max_at_floor_passes() {
+        let mut c = prod_base(true);
+        c.student_upload_max_bytes = STUDENT_UPLOAD_FLOOR_BYTES;
+        assert!(validate_prod_config(&c).is_ok());
+    }
+
+    #[test]
+    fn prod_student_upload_max_at_ceiling_passes() {
+        let mut c = prod_base(true);
+        c.student_upload_max_bytes = STUDENT_UPLOAD_CEILING_BYTES;
         assert!(validate_prod_config(&c).is_ok());
     }
 

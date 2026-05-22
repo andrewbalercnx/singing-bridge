@@ -3,7 +3,7 @@
 // Role: Periodically purges blobs whose grace period has elapsed; prunes old
 //       recording_gate_attempts, login_attempts, and student_login_attempts rows;
 //       sets blob_key=NULL on successful delete.
-// Exports: run_one_cleanup_cycle, cleanup_loop, BLOB_GRACE_SECS, STUDENT_BLOB_GRACE_SECS
+// Exports: run_one_cleanup_cycle, cleanup_loop, BLOB_GRACE_SECS
 // Depends: sqlx, blob, tokio_util::sync::CancellationToken
 // Invariants: Uses time::OffsetDateTime::now_utc().unix_timestamp() for timestamps.
 //             blob_key set to NULL only after successful BlobStore::delete.
@@ -22,7 +22,7 @@ use crate::ws::session_history;
 /// Grace period in seconds before a soft-deleted recording's blob is purged.
 pub const BLOB_GRACE_SECS: i64 = 86_400;
 /// Grace period in seconds before a soft-deleted student asset or practice recording is purged.
-pub const STUDENT_BLOB_GRACE_SECS: i64 = 30 * 86_400;
+pub(crate) const STUDENT_BLOB_GRACE_SECS: i64 = 30 * 86_400;
 /// How often the loop wakes up (seconds).
 const LOOP_INTERVAL_SECS: u64 = 300;
 

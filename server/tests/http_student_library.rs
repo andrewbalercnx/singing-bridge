@@ -2842,7 +2842,7 @@ async fn test_patch_student_asset_title_too_long() {
         .unwrap();
     assert_eq!(r.status(), 400, "256-char title should return 400");
     let resp_body: serde_json::Value = r.json().await.unwrap();
-    assert_eq!(resp_body["code"], "TITLE_TOO_LONG");
+    assert_eq!(resp_body["code"], "title_too_long");
     app.shutdown().await;
 }
 
@@ -2862,7 +2862,7 @@ async fn test_patch_student_asset_title_empty() {
         .unwrap();
     assert_eq!(r.status(), 400, "empty title should return 400");
     let resp_body: serde_json::Value = r.json().await.unwrap();
-    assert_eq!(resp_body["code"], "TITLE_EMPTY");
+    assert_eq!(resp_body["code"], "title_empty");
     app.shutdown().await;
 }
 

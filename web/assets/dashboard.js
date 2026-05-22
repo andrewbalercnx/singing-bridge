@@ -315,14 +315,7 @@
       var pul = document.createElement('ul');
       pul.className = 'sb-list';
       pending.slice(0, 20).forEach(function (inv) {
-        var invLi = pul; // captured for removal
-        pul.appendChild(_buildPendingRow(inv, slug, function () {
-          var liEl = pul.querySelector('[data-inv-id="' + inv.invitation_id + '"]');
-          if (liEl && liEl.parentNode) liEl.parentNode.removeChild(liEl);
-        }));
-        // Tag the just-appended li for removal lookup.
-        var last = pul.lastChild;
-        if (last) last.setAttribute('data-inv-id', String(inv.invitation_id));
+        pul.appendChild(_buildPendingRow(inv, slug, null));
       });
       studentsList.appendChild(pul);
     }

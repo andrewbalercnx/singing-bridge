@@ -20,6 +20,10 @@
 //             EXPIRES_IMMEDIATELY (= 0): sentinel that forces a row out of pending query;
 //             resend/cancel set expires_at = EXPIRES_IMMEDIATELY via bound SQL parameter.
 //             Resend is atomic: UPDATE (expire old) + INSERT (new) in a single transaction.
+//             Resend 503: tx commits before mail send; the new row persists until natural expiry —
+//             a 503 retry produces a second pending row.
+//             post_revoke_student: accompaniment_shares for the student are deleted in the same
+//             transaction as the status update — revoked students lose all access immediately.
 // Last updated: Sprint 36 (2026-05-22) -- resend + cancel invitation routes
 
 use std::sync::Arc;
@@ -330,18 +334,31 @@ pub async fn post_revoke_student(
 ) -> Result<Response> {
     let teacher_id = require_teacher_owns_slug(&state, &headers, &slug).await?;
 
+    let mut tx = state.db.begin().await?;
+
     let result = sqlx::query(
         "UPDATE teacher_students SET status = 'revoked'
          WHERE teacher_id = $1 AND student_id = $2 AND status = 'active'",
     )
     .bind(teacher_id)
     .bind(student_id)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
 
     if result.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
+
+    sqlx::query(
+        "DELETE FROM accompaniment_shares
+         WHERE shared_by = $1 AND student_id = $2",
+    )
+    .bind(teacher_id)
+    .bind(student_id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
 
     Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response())
 }

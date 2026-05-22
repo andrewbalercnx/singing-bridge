@@ -187,14 +187,14 @@ pub(crate) async fn list_assets(
                  GROUP BY accompaniment_id
              ) vc ON vc.accompaniment_id = a.id
              LEFT JOIN (
-                 SELECT s.accompaniment_id, COUNT(DISTINCT s.student_id) AS cnt
+                 SELECT s.accompaniment_id, s.shared_by, COUNT(DISTINCT s.student_id) AS cnt
                  FROM accompaniment_shares s
                  INNER JOIN teacher_students ts
                      ON ts.student_id = s.student_id
                     AND ts.teacher_id = s.shared_by
                     AND ts.status = 'active'
-                 GROUP BY s.accompaniment_id
-             ) sc ON sc.accompaniment_id = a.id
+                 GROUP BY s.accompaniment_id, s.shared_by
+             ) sc ON sc.accompaniment_id = a.id AND sc.shared_by = a.teacher_id
              WHERE a.teacher_id = $1 AND a.deleted_at IS NULL
              ORDER BY a.created_at DESC",
         )

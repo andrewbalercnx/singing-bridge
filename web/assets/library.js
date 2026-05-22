@@ -11,6 +11,9 @@
 //             MIDI port.name set via .textContent only (no innerHTML);
 //             serializeMidi is a pure function — no side effects, no DOM access;
 //             openSynthModal submit handler registered once at init — no listener accumulation.
+//             initShareModal handler registered once at init — no listener accumulation.
+//             share modal: student display_name and asset title rendered via textContent (XSS guard).
+//             _resetShareModal zeroes all _shareModal* state between openings.
 // Last updated: Sprint 36 (2026-05-22) -- plain-English UI labels: Read score, Update audio, versions, Parts
 
 (function (root, factory) {
@@ -229,7 +232,7 @@
       }
     });
 
-    return { expandBtn: expandBtn, detailEl: detailEl, getExpanded: function () { return expanded; },
+    return { expandBtn: expandBtn, detailEl: detailEl,
              setExpanded: function (v) { expanded = v; } };
   }
 

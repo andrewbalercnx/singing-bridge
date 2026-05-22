@@ -51,6 +51,8 @@ pub enum AppError {
     ContentTypeMismatch,
     #[error("unsupported file type")]
     UnsupportedFileType,
+    #[error("invalid MIME type")]
+    InvalidMime,
     #[error(transparent)]
     Sqlx(#[from] sqlx::Error),
     #[error(transparent)]
@@ -82,7 +84,8 @@ impl AppError {
             AppError::SidecarUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "sidecar_unavailable"),
             AppError::SidecarBadInput(_) => (StatusCode::UNPROCESSABLE_ENTITY, "sidecar_bad_input"),
             AppError::ContentTypeMismatch => (StatusCode::UNPROCESSABLE_ENTITY, "content_type_mismatch"),
-            AppError::UnsupportedFileType => (StatusCode::BAD_REQUEST, "INVALID_MIME"),
+            AppError::UnsupportedFileType => (StatusCode::UNPROCESSABLE_ENTITY, "unsupported_file_type"),
+            AppError::InvalidMime => (StatusCode::BAD_REQUEST, "INVALID_MIME"),
             AppError::Sqlx(_) | AppError::Io(_) | AppError::Internal(_) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal")
             }

@@ -177,7 +177,7 @@ pub(crate) async fn post_student_upload(
 ) -> Result<Response> {
     let student_id = require_student_auth(&state, &headers).await?;
 
-    let mime_type = detect_audio_magic(&body).ok_or(AppError::UnsupportedFileType)?;
+    let mime_type = detect_audio_magic(&body).ok_or(AppError::InvalidMime)?;
     let file_size = body.len() as i64;
 
     let duration_s = match mime_type {

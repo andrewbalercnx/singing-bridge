@@ -47,6 +47,20 @@
 
 **Commit:** `397a66c`
 
+## Sprint 33 post-review fixes — 2026-05-22
+
+CI unblocking fixes applied in four commits after R1 review:
+
+**Files changed:**
+- `server/tests/common/mod.rs` — `insert_recording_for_student` / `insert_recording_email_hash_only`: write stub blob and include `blob_key` in INSERT (was NULL, causing sqlx decode 500)
+- `server/src/http/mod.rs` — split `POST /student` → `GET /student` + `POST /student/login` (form action / tests used `/student/login` but route was registered at `/student`)
+- `server/tests/http_student_portal.rs` — fix `ORDER BY id DESC` → `ORDER BY attempted_at DESC` on `student_login_attempts` (no id column); update header
+- `server/src/omr_worker.rs` — `reap_stuck`: re-queue timed-out jobs (`queued`) instead of permanently failing them; update header
+- `server/tests/omr_worker.rs` — add `"error"` field to `OMR_BUSY` mock body so `SidecarError` deserialises and maps correctly; update header
+- `.github/workflows/ci.yml` — Verify health: 15 s initial wait + 6×10 s retry for SHA check (Azure Container Apps needs time after revision-healthy before traffic cuts over)
+
+**Commits:** `7e02f8e` → `37b5dbc` → `3524e0f` → `dc05ad1` → CI green at `26276050810`
+
 ## Sprint 32a: Student accounts + invitation backend — 2026-05-21
 
 **Files changed:**

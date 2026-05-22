@@ -363,9 +363,15 @@ test('test_student_library_practice_link_own', function () {
 });
 
 test('test_student_library_practice_link_invalid_id', function () {
-  var li = lib.renderSharedItem({
+  var li1 = lib.renderSharedItem({
     accompaniment_id: 'not-a-number', title: 'Bad', teacher_email: 't@test.com', has_score: false,
   });
-  var links = collectHrefs(li);
-  assert.equal(links.length, 0, 'no practice link must be rendered for a non-integer accompaniment_id');
+  assert.equal(collectHrefs(li1).length, 0, 'no link for non-numeric accompaniment_id');
+
+  // parseInt('7abc', 10) === 7 (lenient) — Number('7abc') === NaN (strict).
+  // Guard must use the strict form so partial-numeric strings are rejected.
+  var li2 = lib.renderSharedItem({
+    accompaniment_id: '7abc', title: 'Bad2', teacher_email: 't@test.com', has_score: false,
+  });
+  assert.equal(collectHrefs(li2).length, 0, 'no link for partial-numeric accompaniment_id like "7abc"');
 });

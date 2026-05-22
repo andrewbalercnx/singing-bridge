@@ -265,17 +265,18 @@ pub(crate) async fn patch_student_asset_title(
     Json(body): Json<PatchTitleBody>,
 ) -> Result<Response> {
     let student_id = require_student_auth(&state, &headers).await?;
-    if body.title.is_empty() {
+    let title = body.title.trim().to_string();
+    if title.is_empty() {
         return Err(AppError::TitleEmpty);
     }
-    if body.title.len() > 255 {
+    if title.len() > 255 {
         return Err(AppError::TitleTooLong);
     }
     let result = sqlx::query(
         "UPDATE student_assets SET title = $1
          WHERE id = $2 AND student_id = $3 AND deleted_at IS NULL",
     )
-    .bind(&body.title)
+    .bind(&title)
     .bind(asset_id)
     .bind(student_id.0)
     .execute(&state.db)

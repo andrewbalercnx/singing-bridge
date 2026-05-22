@@ -33,7 +33,8 @@
   // ---------------------------------------------------------------------------
 
   function renderSharedItem(item) {
-    var id = Number.parseInt(item.accompaniment_id, 10);
+    // Use Number() (not parseInt) — parseInt('7abc', 10) returns 7, passing isFinite.
+    var id = Number(item.accompaniment_id);
     var li = el('li');
 
     var titleEl = el('span');
@@ -51,9 +52,9 @@
       li.appendChild(badge);
     }
 
-    if (Number.isFinite(id)) {
+    if (Number.isInteger(id) && id > 0) {
       var link = el('a');
-      link.href = '/student/practice?shared=' + id;  // integer guard applied
+      link.href = '/student/practice?shared=' + id;  // strict integer guard applied
       link.textContent = 'Open in Practice Room';
       li.appendChild(link);
     }
@@ -66,7 +67,7 @@
   // ---------------------------------------------------------------------------
 
   function renderOwnTrack(track) {
-    var id = Number.parseInt(track.id, 10);
+    var id = Number(track.id);  // Number() rejects partial strings like '7abc'; parseInt does not
     var li = el('li');
 
     var titleEl = el('span');
@@ -79,9 +80,9 @@
     }(track.title, track.id));
     li.appendChild(titleEl);
 
-    if (Number.isFinite(id)) {
+    if (Number.isInteger(id) && id > 0) {
       var practiceLink = el('a');
-      practiceLink.href = '/student/practice?own=' + id;  // integer guard applied
+      practiceLink.href = '/student/practice?own=' + id;  // strict integer guard applied
       practiceLink.textContent = 'Open in Practice Room';
       li.appendChild(practiceLink);
     }

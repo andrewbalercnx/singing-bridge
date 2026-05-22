@@ -1231,3 +1231,23 @@ Two problems are fixed together because they share the same root: job state live
 - Batch enqueue.
 
 **Status:** COMPLETE
+
+---
+
+## Backlog
+
+### TODO: MIDI → MusicXML via MuseScore
+
+**Context:** Score rendering requires MusicXML (Verovio pipeline). Assets ingested as
+raw MIDI (no originating PDF) have `musicxml_blob_key = NULL` and therefore never get
+a rendered score — even after re-synthesising a variant.
+
+**Proposal:** Add a `POST /midi-to-score` sidecar endpoint backed by the MuseScore CLI
+(`mscore --export-to .xml`). The server calls this when `post_variant` is triggered on
+an asset with MIDI but no MusicXML, stores the resulting MusicXML as `musicxml_blob_key`,
+then proceeds through the existing `render_score` → Verovio path as normal.
+
+**Open questions before sprinting:**
+- Is MuseScore already installed on the sidecar VM, or does it need adding to the Docker image?
+- MuseScore quantisation quality on teacher-supplied MIDI — acceptable or too noisy for display?
+- Should this be on-demand (triggered by "Re-synthesise") or a background migration for existing MIDI-only assets?

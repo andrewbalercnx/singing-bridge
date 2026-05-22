@@ -187,7 +187,7 @@ pub(crate) async fn post_student_upload(
     };
 
     let ext = if mime_type == "audio/wav" { "wav" } else { "mp3" };
-    let blob_key = format!("student-assets/{}.{ext}", uuid::Uuid::new_v4());
+    let blob_key = format!("{}.{ext}", uuid::Uuid::new_v4());
 
     let title = headers
         .get("x-title")

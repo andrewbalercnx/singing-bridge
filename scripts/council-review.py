@@ -3377,8 +3377,13 @@ def main():
     )
     prompt_token_estimates["member_stats"] = member_stats
 
-    if successful < QUORUM_THRESHOLD:
-        print(f"  ERROR: Quorum not met ({successful} < {QUORUM_THRESHOLD}). Aborting.", file=sys.stderr)
+    effective_quorum = min(QUORUM_THRESHOLD, len(active_members))
+    if successful < effective_quorum:
+        print(
+            f"  ERROR: Quorum not met ({successful}/{len(active_members)} successful,"
+            f" need {effective_quorum}). Aborting.",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
     if review_type == "plan":

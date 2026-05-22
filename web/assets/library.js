@@ -11,7 +11,7 @@
 //             MIDI port.name set via .textContent only (no innerHTML);
 //             serializeMidi is a pure function — no side effects, no DOM access;
 //             openSynthModal submit handler registered once at init — no listener accumulation.
-// Last updated: Sprint 27 (2026-05-21) -- 503 banner distinguishes OMR_BUSY (wait) from unavailability
+// Last updated: Sprint 33 (2026-05-22) -- View Score visible for any PDF; rasterises on first click if needed
 
 (function (root, factory) {
   'use strict';
@@ -361,13 +361,31 @@
           };
         }
 
-        // Asset-level "View Score" button — hidden until pages exist; revealed by rasterise().
+        // Asset-level "View Score" button — shown for any PDF asset.
+        // First click triggers rasterise (ghostscript, ~5-30s) if pages haven't been generated yet.
         var assetScoreBtn = document.createElement('button');
         assetScoreBtn.type = 'button';
         assetScoreBtn.className = 'sb-btn sb-btn--ghost view-score-btn sb-mt-2';
         assetScoreBtn.textContent = 'View Score';
-        assetScoreBtn.hidden = !(detail.page_tokens && detail.page_tokens.length > 0);
-        assetScoreBtn.addEventListener('click', function() { openScoreModal(_detail, base, null, false); });
+        assetScoreBtn.hidden = !detail.has_pdf;
+        assetScoreBtn.addEventListener('click', function() {
+          if (_detail.page_tokens && _detail.page_tokens.length > 0) {
+            openScoreModal(_detail, base, null, false);
+            return;
+          }
+          // Pages not yet generated — rasterise on demand then open.
+          assetScoreBtn.disabled = true;
+          assetScoreBtn.textContent = 'Rasterising…';
+          rasterise(id, { textContent: '' }, base, bannerEl, function(freshDetail) {
+            _detail = freshDetail;
+            assetScoreBtn.textContent = 'View Score';
+            assetScoreBtn.disabled = false;
+            openScoreModal(_detail, base, null, false);
+          }, function() {
+            assetScoreBtn.textContent = 'View Score';
+            assetScoreBtn.disabled = false;
+          });
+        });
         detailEl.appendChild(assetScoreBtn);
 
         if (detail.has_pdf) {
@@ -515,13 +533,14 @@
       });
   }
 
-  function rasterise(assetId, statusEl, base, bannerEl, onRasterised) {
+  function rasterise(assetId, statusEl, base, bannerEl, onRasterised, onError) {
     fetch(base + '/' + assetId + '/rasterise', { method: 'POST' })
       .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, status: r.status, data: d }; }); })
       .then(function (res) {
         if (!res.ok) {
           if (res.status === 503) show503Banner(bannerEl, res.data);
           statusEl.textContent = (res.data && res.data.message) || 'Rasterise failed';
+          if (onError) onError();
           return;
         }
         statusEl.textContent = res.data.page_count + ' pages rasterised';
@@ -530,11 +549,12 @@
           fetch(base + '/' + assetId)
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (d) { if (d) onRasterised(d); })
-            .catch(function () {});
+            .catch(function () { if (onError) onError(); });
         }
       })
       .catch(function (err) {
         statusEl.textContent = 'Rasterise failed: ' + err.message;
+        if (onError) onError();
       });
   }
 

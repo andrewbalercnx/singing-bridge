@@ -14,6 +14,98 @@ const { Signalling } = require('../signalling.js');
 
 const TEACHER_SRC = fs.readFileSync(path.join(__dirname, '../teacher.js'), 'utf8');
 
+// ---------------------------------------------------------------------------
+// Global stubs for teacher.js IIFE execution (needed for behavioral tests)
+// ---------------------------------------------------------------------------
+
+function makeTeacherEl(tag) {
+  const attrs = {};
+  const children = [];
+  let textContent = '';
+  let _hidden = false;
+  let _disabled = false;
+  const eventHandlers = {};
+  return {
+    tag: tag || 'div',
+    get textContent() { return textContent; },
+    set textContent(v) { textContent = String(v); },
+    className: '',
+    href: '',
+    style: {},
+    type: '',
+    dataset: {},
+    classList: { contains: () => false, add: () => {}, remove: () => {}, toggle: () => {} },
+    get hidden() { return _hidden; },
+    set hidden(v) { _hidden = !!v; },
+    get disabled() { return _disabled; },
+    set disabled(v) { _disabled = !!v; },
+    get parentNode() { return this._parentNode || null; },
+    children,
+    appendChild(c) { if (c && typeof c === 'object') c._parentNode = this; children.push(c); return c; },
+    append(...items) { items.forEach(i => {
+      if (i && typeof i === 'object') { i._parentNode = this; children.push(i); }
+      else children.push(i);
+    }); },
+    setAttribute(k, v) { attrs[k] = v; },
+    getAttribute(k) { return attrs[k] !== undefined ? attrs[k] : null; },
+    removeChild(child) { const idx = children.indexOf(child); if (idx !== -1) children.splice(idx, 1); },
+    addEventListener(evt, fn) {
+      if (!eventHandlers[evt]) eventHandlers[evt] = [];
+      eventHandlers[evt].push(fn);
+    },
+    _trigger(evt, ...args) { (eventHandlers[evt] || []).forEach(fn => fn(...args)); },
+  };
+}
+
+global.document = global.document || {
+  createElement(tag) { return makeTeacherEl(tag); },
+  getElementById() { return makeTeacherEl('div'); },
+  querySelector() { return null; },
+  documentElement: makeTeacherEl('html'),
+  createTextNode(t) { return t; },
+};
+
+global.window = global.window || {};
+global.window.signallingClient = {
+  connectTeacher: () => Promise.resolve({
+    admit() {}, reject() {}, rejectAndBlock() {}, sendRaw() {},
+    hangup() {}, sendChat() {}, startRecording() {}, stopRecording() {},
+    sendChattingMode() {}, sendLobbyMessage() {}, sendSetAcousticProfile() {},
+  }),
+};
+global.window.sbDevicePicker = null;
+global.window.sbPitchDisplay = null;
+global.window.sbSelfCheck = null;
+global.window.sbSessionPanels = null;
+global.window.sbAccompanimentDrawer = null;
+global.window.sbScoreView = null;
+global.window.sbRecorder = null;
+global.window.sbQuality = null;
+global.window.sbVad = null;
+global.window.sbSessionUI = null;
+if (!global.navigator || !global.navigator.mediaDevices) {
+  Object.defineProperty(global, 'navigator', {
+    value: { mediaDevices: { getUserMedia: () => Promise.reject(new Error('no media')) } },
+    configurable: true,
+    writable: true,
+  });
+}
+
+function loadTeacher(fetchImpl) {
+  global.location = { pathname: '/teach/testroom/session', hostname: 'test-host' };
+  global.fetch = fetchImpl || (() => Promise.resolve({ ok: true, json: () => Promise.resolve([]) }));
+  const key = require.resolve('../teacher.js');
+  delete require.cache[key];
+  return require('../teacher.js');
+}
+
+function settle(n) {
+  n = n || 4;
+  let p = Promise.resolve();
+  for (let i = 0; i < n; i++) p = p.then(() => new Promise(r => setImmediate(r)));
+  return p;
+}
+
 // Regression: Signalling.send serializes objects to JSON (the mechanism _sbSend relies on).
 test('Signalling.send serializes object to JSON string', () => {
   let sent;
@@ -99,12 +191,42 @@ test('invite form submit disables button', () => {
   );
 });
 
-// Sprint 32C: invite form error re-enables button.
-test('invite form error re-enables button', () => {
-  assert.ok(
-    TEACHER_SRC.includes('submitBtn.disabled = false'),
-    'invite form catch handler must re-enable button on error'
-  );
+// Sprint 32C: invite form error path — behavioral test: button re-enables, error shown.
+test('invite form error path: button re-enables and error message shown', async () => {
+  let rejectFetch;
+  const { renderInviteForm } = loadTeacher((url) => {
+    if (url && url.includes('/students/invite')) {
+      return new Promise((_, rej) => { rejectFetch = rej; });
+    }
+    return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+  });
+  const entry = { email: 'student@test.com', student_account_id: null };
+  const form = renderInviteForm(entry, 'testroom');
+  assert.ok(form, 'form must be returned when student_account_id is null');
+
+  function findBtn(node) {
+    if (!node || typeof node !== 'object') return null;
+    if (node.tag === 'button') return node;
+    for (const c of (node.children || [])) { const f = findBtn(c); if (f) return f; }
+    return null;
+  }
+  const btn = findBtn(form);
+  assert.ok(btn, 'submit button must be in form');
+  assert.equal(btn.disabled, false, 'button starts enabled');
+
+  form._trigger('submit', { preventDefault() {} });
+  assert.equal(btn.disabled, true, 'button disabled immediately after submit');
+
+  rejectFetch(new Error('network failure'));
+  await settle(4);
+
+  assert.equal(btn.disabled, false, 'button re-enabled after fetch error');
+  function findText(node, text) {
+    if (!node || typeof node !== 'object') return false;
+    if (typeof node.textContent === 'string' && node.textContent.includes(text)) return true;
+    return (node.children || []).some(c => findText(c, text));
+  }
+  assert.ok(findText(form, 'Could not send invitation'), 'error message must be shown after failure');
 });
 
 // Sprint 32C: remoteName uses displayName when available.

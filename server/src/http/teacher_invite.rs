@@ -12,7 +12,8 @@
 //             Email validation: contains '@', ≤ 254 chars.
 //             Rate limit: 20 invites per teacher per hour.
 //             Mailer errors return 503; raw token/URL not logged on mailer failure.
-//             get_teacher_students: active students only; pending invitations capped at 20.
+//             get_teacher_students: active students capped at LIMIT 200 (UI caps at 10);
+//             pending invitations capped at 20.
 //             post_revoke_student: returns 404 if no active row found (no-row or already revoked).
 // Last updated: Sprint 32c (2026-05-22) -- add get_teacher_students, post_revoke_student
 
@@ -179,7 +180,8 @@ pub async fn get_teacher_students(
          LEFT JOIN session_events se ON se.student_id = s.id AND se.teacher_id = $1
          WHERE ts.teacher_id = $1 AND ts.status = 'active'
          GROUP BY sa.id, sa.display_name, sa.email, ts.status
-         ORDER BY sa.display_name",
+         ORDER BY sa.display_name
+         LIMIT 200",
     )
     .bind(teacher_id)
     .fetch_all(&state.db)

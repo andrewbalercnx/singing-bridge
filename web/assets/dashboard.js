@@ -201,6 +201,7 @@
         revokeStatus.className = 'sb-list__meta';
         revokeStatus.hidden = true;
         revokeBtn.addEventListener('click', function () {
+          if (revokeBtn.disabled) return;
           revokeBtn.disabled = true;
           fetch('/teach/' + slug + '/students/' + s.student_id + '/revoke', {
             method: 'POST',

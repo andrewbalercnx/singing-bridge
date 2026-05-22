@@ -386,6 +386,39 @@ test('renderStudents double-submit: revoke button stays disabled during fetch', 
   await settle(4);
 });
 
+test('renderStudents revoke: duplicate click does not fire a second fetch', async () => {
+  let revokeFetchCount = 0;
+  let resolveRevoke;
+  loadDashboard('myroom', (url) => {
+    if (url.includes('/revoke')) {
+      revokeFetchCount++;
+      return new Promise(res => { resolveRevoke = res; });
+    }
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ students: [], pending_invitations: [] }) });
+  });
+  const { renderStudents } = require('../dashboard.js');
+  renderStudents({
+    students: [{ student_id: 77, display_name: 'Eve', email: 'eve@test.com', session_count: 2, status: 'active' }],
+    pending_invitations: [],
+  });
+  function findButton(node) {
+    if (!node || typeof node !== 'object') return null;
+    if (node.tag === 'button' && node.textContent === 'Revoke') return node;
+    for (const c of (node.children || [])) {
+      const found = findButton(c);
+      if (found) return found;
+    }
+    return null;
+  }
+  const btn = findButton(_nodes['students-list']);
+  assert.ok(btn, 'revoke button must be rendered');
+  btn._trigger('click');
+  btn._trigger('click'); // disabled guard must suppress second fetch
+  assert.equal(revokeFetchCount, 1, 'fetch must be called exactly once despite double-click');
+  resolveRevoke({ ok: true, json: () => Promise.resolve({}) });
+  await settle(4);
+});
+
 test('renderStudents caps active list at 10 with +N more indicator', async () => {
   const { renderStudents } = loadDashboardAndGetExports('myroom');
   const students = Array.from({ length: 15 }, (_, i) => ({

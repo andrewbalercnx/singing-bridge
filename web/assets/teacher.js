@@ -251,14 +251,7 @@
     return form;
   }
 
-  function renderEntry(entry) {
-    const li = document.createElement('li');
-    const meta = document.createElement('span');
-    meta.textContent = `${entry.email} · ${entry.browser} · ${entry.device_class}`;
-    const chip = renderIdentityChip(entry);
-    const badge = document.createElement('span');
-    badge.className = `tier-badge ${entry.tier || 'degraded'}`;
-    badge.textContent = entry.tier || 'degraded';
+  function renderAudioProfile(entry) {
     const profile = entry.acoustic_profile || (entry.headphones_confirmed ? 'headphones' : null);
     const profileLabels = { headphones: '🎧 Headphones', speakers: '🔊 Speakers', ios_forced: '📱 iOS (AEC forced)' };
     const profileChip = document.createElement('span');
@@ -276,6 +269,46 @@
         if (sessionHandle) sessionHandle.sendSetAcousticProfile(entry.id, newProfile);
       });
     }
+    return { profileChip, overrideBtn };
+  }
+
+  function renderLobbyMessageForm(entry) {
+    const msgForm = document.createElement('form');
+    msgForm.className = 'lobby-msg-form';
+    const msgInput = document.createElement('input');
+    msgInput.type = 'text';
+    msgInput.maxLength = 500;
+    msgInput.placeholder = 'Send a message…';
+    msgInput.autocomplete = 'off';
+    const msgBtn = document.createElement('button');
+    msgBtn.type = 'submit';
+    msgBtn.textContent = 'Send';
+    const msgStatus = document.createElement('span');
+    msgStatus.className = 'lobby-msg-status';
+    msgStatus.hidden = true;
+    msgForm.append(msgInput, msgBtn, msgStatus);
+    msgForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const text = msgInput.value.trim();
+      if (!text || !sessionHandle) return;
+      sessionHandle.sendLobbyMessage(entry.id, text);
+      msgInput.value = '';
+      msgStatus.textContent = 'Sent ✓';
+      msgStatus.hidden = false;
+      setTimeout(() => { msgStatus.hidden = true; }, 2000);
+    });
+    return msgForm;
+  }
+
+  function renderEntry(entry) {
+    const li = document.createElement('li');
+    const meta = document.createElement('span');
+    meta.textContent = `${entry.email} · ${entry.browser} · ${entry.device_class}`;
+    const chip = renderIdentityChip(entry);
+    const badge = document.createElement('span');
+    badge.className = `tier-badge ${entry.tier || 'degraded'}`;
+    badge.textContent = entry.tier || 'degraded';
+    const { profileChip, overrideBtn } = renderAudioProfile(entry);
     li.append(chip, document.createTextNode(' '), meta, document.createTextNode(' '), badge,
               document.createTextNode(' '), profileChip, document.createTextNode(' '), overrideBtn);
     if (entry.tier_reason) {
@@ -306,32 +339,7 @@
     li.append(document.createTextNode(' '), admit, reject, rejectAndBlock);
     const inviteForm = renderInviteForm(entry, slug);
     if (inviteForm) li.append(inviteForm);
-    // Lobby message inline form.
-    const msgForm = document.createElement('form');
-    msgForm.className = 'lobby-msg-form';
-    const msgInput = document.createElement('input');
-    msgInput.type = 'text';
-    msgInput.maxLength = 500;
-    msgInput.placeholder = 'Send a message…';
-    msgInput.autocomplete = 'off';
-    const msgBtn = document.createElement('button');
-    msgBtn.type = 'submit';
-    msgBtn.textContent = 'Send';
-    const msgStatus = document.createElement('span');
-    msgStatus.className = 'lobby-msg-status';
-    msgStatus.hidden = true;
-    msgForm.append(msgInput, msgBtn, msgStatus);
-    msgForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const text = msgInput.value.trim();
-      if (!text || !sessionHandle) return;
-      sessionHandle.sendLobbyMessage(entry.id, text);
-      msgInput.value = '';
-      msgStatus.textContent = 'Sent ✓';
-      msgStatus.hidden = false;
-      setTimeout(() => { msgStatus.hidden = true; }, 2000);
-    });
-    li.append(msgForm);
+    li.append(renderLobbyMessageForm(entry));
     return li;
   }
 
@@ -607,4 +615,9 @@
       window._sbSend = function(obj) { h.sendRaw(obj); };
     }
   });
+
+  // Expose helpers for behavioral tests under CommonJS guard.
+  if (typeof module !== 'undefined') {
+    module.exports = { renderIdentityChip, renderInviteForm };
+  }
 })();

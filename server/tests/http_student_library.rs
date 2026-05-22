@@ -151,7 +151,7 @@ async fn test_student_upload_pdf_returns_400_invalid_mime() {
         .unwrap();
     assert_eq!(r.status(), 400);
     let body: serde_json::Value = r.json().await.unwrap();
-    assert_eq!(body["code"], "INVALID_MIME");
+    assert_eq!(body["code"], "invalid_mime");
     app.shutdown().await;
 }
 
@@ -172,7 +172,7 @@ async fn test_student_upload_mp4_returns_400_invalid_mime() {
         .unwrap();
     assert_eq!(r.status(), 400);
     let body: serde_json::Value = r.json().await.unwrap();
-    assert_eq!(body["code"], "INVALID_MIME");
+    assert_eq!(body["code"], "invalid_mime");
     app.shutdown().await;
 }
 
@@ -192,7 +192,7 @@ async fn test_student_upload_midi_returns_400_invalid_mime() {
         .unwrap();
     assert_eq!(r.status(), 400);
     let body: serde_json::Value = r.json().await.unwrap();
-    assert_eq!(body["code"], "INVALID_MIME");
+    assert_eq!(body["code"], "invalid_mime");
     app.shutdown().await;
 }
 
@@ -253,7 +253,7 @@ async fn test_student_upload_magic_byte_mismatch_returns_400() {
         .unwrap();
     assert_eq!(r.status(), 400);
     let body: serde_json::Value = r.json().await.unwrap();
-    assert_eq!(body["code"], "INVALID_MIME");
+    assert_eq!(body["code"], "invalid_mime");
     app.shutdown().await;
 }
 

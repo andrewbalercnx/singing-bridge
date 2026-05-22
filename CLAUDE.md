@@ -52,67 +52,10 @@ working in that directory.
 
 ## Sprint process
 
-### "Sprint N"
-
-When the user says "Sprint N":
-
-1. Read `SPRINTS.md` for goal, deliverables, exit criteria.
-2. **Before drafting the plan, verify you can answer all three
-   User Outcome questions** (see "Mandatory User Outcome section"
-   below). Check `SPRINTS.md`, `knowledge/`, and any prior sprint
-   plans. If any answer is absent or unclear, **stop and ask the
-   human** before proceeding. Do not infer or invent answers.
-3. `python3 scripts/index-codebase.py --incremental`.
-4. Use `codegraph_context_for` MCP tool on the key files identified in step 1.
-5. Draft `PLAN_Sprint<N>.md` with: **User Outcome section
-   (MANDATORY — see below)**; problem statement + spec refs;
-   Current State from codegraph; proposed solution with alternatives;
-   component-by-component design with file paths; **Test Strategy
-   section (MANDATORY — see below)**; risks and mitigations.
-6. Request plan review: `./scripts/council-review.py plan <N> "<title>"`.
-7. Iterate on feedback until `APPROVED`.
-8. Implement. **Commit before requesting code review** — reviewers
-   diff against `.sprint-base-commit-<N>`, and untracked files are
-   rejected. Code review:
-   `./scripts/council-review.py code <N> "<title>"`.
-   (Use `--allow-untracked` only for pre-commit approach-review.)
-9. On APPROVED, archive: `./scripts/archive-plan.sh <N> "<title>"`.
-
-### "Sprint N (TDD)"
-
-When the sprint entry in `SPRINTS.md` has `tdd: true`, use the
-TDD flow instead of standard step 8:
-
-8a. **Write failing tests only.** No implementation. Commit.
-    Every test introduced must be red (failing) before you proceed.
-
-8b. **Tests council review:**
-    `./scripts/council-review.py tests <N> "<title>"`
-    The script runs the test suite automatically before calling
-    reviewers. The Red Phase Report is included in materials.
-    **Gate:** any new test that passes before implementation is a
-    [High] finding. Any existing test that now fails is a [High]
-    regression finding. Iterate until `APPROVED`.
-
-8c. **Write implementation (green phase).** Commit.
-    Every test introduced in 8a must now pass.
-
-8d. **Code council review** (standard):
-    `./scripts/council-review.py code <N> "<title>"`
-    Reviewers see both tests and implementation in the diff.
-    test_quality verifies all sprint tests pass and implementation
-    is honest (not special-casing test inputs).
-
-9. On APPROVED, archive: `./scripts/archive-plan.sh <N> "<title>"`.
-
-**When to use TDD:** HTTP handlers, auth flows, pure-Rust modules,
-codec or signalling logic with deterministic inputs. Avoid for:
-JS/HTML UI, Bicep/infra, WebRTC negotiation (requires live stack),
-and one-off migrations.
-
-**TDD flags:**
-- `--tdd-allow-green` — suppress gate warning when a new test
-  intentionally covers already-correct existing behaviour.
+Use `/sprint N [--tdd] [--human-review]` to start a sprint and
+`/complete N [--deploy]` to close it out. Full step sequences are
+in `.claude/commands/sprint.md` and `.claude/commands/complete.md`.
+For ad-hoc council invocation use `/council plan|code|tests N "title" [flags]`.
 
 ### Mandatory User Outcome section
 
@@ -137,7 +80,7 @@ after the Problem Statement, with answers to these three questions:
    would be blocked or worse without this sprint.
 
 If the answers are not derivable from `SPRINTS.md` or `knowledge/`,
-ask the human before writing the plan (see step 2 of "Sprint N").
+ask the human before writing the plan.
 
 ### Mandatory Test Strategy section
 
@@ -165,44 +108,6 @@ Confirm the next migration number is not already taken. A number
 collision causes deploy-time failures and is a [High] domain finding.
 This is a 10-second check.
 
-### "Complete"
-
-**Step 0 is mandatory and must not be skipped.**
-
-0. **Verify every plan deliverable is implemented.**
-   Run `python3 scripts/check-sprint-completion.py <N>` — it prints
-   each deliverable from `PLAN_Sprint<N>.md`. For every item, confirm
-   it exists in the codebase (use codegraph queries or file reads).
-   Any unimplemented item must be explicitly descoped with a written
-   reason before proceeding. Do NOT move to step 1 until this is done.
-1. Update `SPRINTS.md`.
-2. Update `knowledge/` for anything that shifted.
-3. Re-read every file touched this sprint; update Purpose/Role/Exports/
-   Depends/Invariants if they drifted; set `Last updated` to the current
-   sprint. **Note:** the PostToolUse hook only bumps `Last updated` on
-   Write/Edit — files that were only *read* or added via git merge will
-   still be stale. Manually update those.
-4. `./scripts/check-headers.py --sprint <N> --strict` — must exit 0
-   before proceeding. If it reports stale files, go back to step 3 for
-   those files and re-run until clean.
-5. If `FINDINGS_Sprint<N>.md` exists, review for council-process
-   inefficiencies and update `scripts/council-config.json` if needed.
-   If `digest` is enabled, run `python3 scripts/findings-digest.py`.
-6. Every finding has a non-OPEN status (ADDRESSED, WONTFIX, or
-   VERIFIED) with a resolution note.
-7. `./scripts/archive-plan.sh <N> "<title>"`.
-8. Commit and push.
-9. **Watch CI**: `python3 scripts/watch-deploy.py` — polls GitHub Actions
-   for the current HEAD commit, streams the run, and prints a compact
-   failure summary on exit 1. Iterate on failures up to **3 times**; if
-   CI is still red after 3 fix-commit cycles, stop and escalate rather
-   than burning more resources. Exit code 2 (run not found) is safe to
-   retry once after 60s.
-
-### "human review on" / "human review off"
-
-Toggles whether the human sees PLAN + REVIEW summaries before the
-Editor acts on the verdict. State: `memory/human-review-mode`.
 
 ## File headers
 

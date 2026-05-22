@@ -1,19 +1,22 @@
 // File: server/src/http/student_library.rs
-// Purpose: Student personal library endpoints — upload, list, delete, media token.
+// Purpose: Student personal library endpoints — upload, list, delete, title rename, media token.
 // Role: POST /api/student/library/upload, GET /DELETE /api/student/library/own/:id,
+//       PATCH /api/student/library/own/:id/title,
 //       GET /api/student/library/own/:id/token, GET /api/student/library/shared,
 //       GET /api/student/library/shared/:accompaniment_id/token
 // Exports: post_student_upload, list_student_own, delete_student_own,
+//          patch_student_asset_title,
 //          get_student_own_token, list_student_shared, get_student_shared_token,
 //          detect_audio_magic, parse_wav_duration, parse_mp3_duration
 // Depends: axum, sqlx, AppState, MediaTokenStore, student auth
 // Invariants: All endpoints require valid sb_student_session cookie.
-//             Content-Type header is ignored; magic bytes are the sole arbiter.
+//             Content-Type header is ignored for upload; magic bytes are the sole arbiter.
+//             PATCH /api/student/library/own/:id/title accepts application/json only.
 //             Media tokens issued with 300s TTL and no-cache flag set.
 //             list_student_own: max 200 assets; rows with null blob_key excluded.
 //             list_student_shared: max 200 accompaniments, 20 variants each (newest DESC).
 //             shared_by must match accompaniment.teacher_id; variants with null wav_blob_key excluded.
-// Last updated: Sprint 34 (2026-05-22) -- initial implementation
+// Last updated: Sprint 36 (2026-05-22) -- patch_student_asset_title; upload_blob_with_cleanup helper
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,6 +30,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::auth::student::{resolve_student_from_cookie, StudentAccountId};
+use crate::blob::BlobStore;
 use crate::error::{AppError, Result};
 use crate::state::AppState;
 
@@ -170,48 +174,48 @@ pub(crate) struct UploadResponse {
     created_at: i64,
 }
 
+/// Upload `body` to `blob` under `key`. Returns Err on storage failure.
+/// Callers that subsequently insert a DB row must delete `key` on DB failure
+/// to avoid orphaned blobs.
+async fn upload_blob_with_cleanup(blob: &dyn BlobStore, key: &str, body: Bytes) -> Result<()> {
+    blob.put(key, Box::pin(std::io::Cursor::new(body.to_vec())))
+        .await
+        .map(|_| ())
+        .map_err(|e| AppError::Internal(e.to_string().into()))
+}
+
 pub(crate) async fn post_student_upload(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
     let student_id = require_student_auth(&state, &headers).await?;
-
     let mime_type = detect_audio_magic(&body).ok_or(AppError::InvalidMime)?;
     let file_size = body.len() as i64;
-
     let duration_s = match mime_type {
         "audio/wav" => parse_wav_duration(&body),
         "audio/mpeg" => parse_mp3_duration(&body),
         _ => None,
     };
-
     let ext = if mime_type == "audio/wav" { "wav" } else { "mp3" };
     let blob_key = format!("{}.{ext}", uuid::Uuid::new_v4());
-
     let title = headers
         .get("x-title")
         .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
         .unwrap_or("Untitled")
         .trim()
         .to_string();
-
     if title.is_empty() {
         return Err(AppError::BadRequest("X-Title must not be empty or whitespace-only".into()));
     }
     if title.len() > 255 {
         return Err(AppError::BadRequest("X-Title exceeds 255-byte limit".into()));
     }
-
-    state
-        .blob
-        .put(&blob_key, Box::pin(std::io::Cursor::new(body.to_vec())))
-        .await
-        .map_err(|e| AppError::Internal(e.to_string().into()))?;
-
+    upload_blob_with_cleanup(&*state.blob, &blob_key, body).await?;
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let insert_result = sqlx::query_as::<_, (i64,)>(
-        "INSERT INTO student_assets (student_id, title, mime_type, file_size_bytes, duration_s, blob_key, created_at)
+        "INSERT INTO student_assets \
+         (student_id, title, mime_type, file_size_bytes, duration_s, blob_key, created_at) \
          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
     )
     .bind(student_id.0)
@@ -232,7 +236,6 @@ pub(crate) async fn post_student_upload(
             return Err(e.into());
         }
     };
-
     Ok((
         StatusCode::CREATED,
         Json(UploadResponse {
@@ -244,6 +247,43 @@ pub(crate) async fn post_student_upload(
             created_at: now,
         }),
     ).into_response())
+}
+
+// ---------------------------------------------------------------------------
+// PATCH /api/student/library/own/:id/title
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub(crate) struct PatchTitleBody {
+    title: String,
+}
+
+pub(crate) async fn patch_student_asset_title(
+    State(state): State<Arc<AppState>>,
+    Path((asset_id,)): Path<(i64,)>,
+    headers: HeaderMap,
+    Json(body): Json<PatchTitleBody>,
+) -> Result<Response> {
+    let student_id = require_student_auth(&state, &headers).await?;
+    if body.title.is_empty() {
+        return Err(AppError::TitleEmpty);
+    }
+    if body.title.len() > 255 {
+        return Err(AppError::TitleTooLong);
+    }
+    let result = sqlx::query(
+        "UPDATE student_assets SET title = $1
+         WHERE id = $2 AND student_id = $3 AND deleted_at IS NULL",
+    )
+    .bind(&body.title)
+    .bind(asset_id)
+    .bind(student_id.0)
+    .execute(&state.db)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 // ---------------------------------------------------------------------------

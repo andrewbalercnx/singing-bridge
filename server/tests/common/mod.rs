@@ -1016,6 +1016,29 @@ pub async fn insert_recording_email_hash_only(
     id
 }
 
+/// Insert a `student_assets` row with a fake blob key. Returns the asset id.
+/// Use in tests that need a pre-existing asset without going through the upload endpoint.
+pub async fn seed_student_asset(app: &TestApp, student_id: i64, title: &str) -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let blob_key = format!("seed-asset-{student_id}-{}", uuid::Uuid::new_v4());
+    let (id,): (i64,) = sqlx::query_as(
+        "INSERT INTO student_assets \
+         (student_id, title, mime_type, file_size_bytes, blob_key, created_at) \
+         VALUES ($1, $2, 'audio/wav', 1000, $3, $4) RETURNING id",
+    )
+    .bind(student_id)
+    .bind(title)
+    .bind(&blob_key)
+    .bind(now)
+    .fetch_one(&app.state.db)
+    .await
+    .expect("seed_student_asset");
+    id
+}
+
 /// Open a WS connection with a student session cookie.
 pub async fn open_ws_as_student(
     app: &TestApp,

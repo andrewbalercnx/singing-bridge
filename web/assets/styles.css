@@ -1,7 +1,7 @@
 /* File: web/assets/styles.css
  * Purpose: Minimal styles for signup / teach / student / loopback pages
  *          and the dev-only debug overlay.
- * Last updated: Sprint 4 (2026-04-17) -- +quality badge, reconnect + floor notices
+ * Last updated: Sprint 36 (2026-05-22) -- student portal nav bar
  */
 
 :root {
@@ -182,4 +182,21 @@ details.why[open] { display: block; margin-top: 0.5rem; }
   .quality-badge.poor { background: #3f1f1f; color: #f1b6b6; }
   .reconnect-banner { background: #3f3a1f; color: #ebd28a; }
   .floor-violation { background: #3f1f1f; color: #f1b6b6; border-color: #5f3030; }
+}
+
+/* Sprint 36: student portal navigation bar */
+:root {
+  --color-navy: #1a2340;
+  --color-cream: #f5f0e8;
+  --color-gold: #c9a227;
+}
+.sb-nav { display: flex; gap: 0; background: var(--color-navy); }
+.sb-nav a { flex: 1; text-align: center; padding: 0.75rem; color: var(--color-cream);
+            text-decoration: none; }
+.sb-nav a.sb-nav--active,
+.sb-nav a[aria-current="page"] { border-bottom: 3px solid var(--color-gold); }
+
+@media (max-width: 600px) {
+  .sb-nav { position: fixed; bottom: 0; left: 0; right: 0; z-index: 100; }
+  body { padding-bottom: 3.5rem; }
 }

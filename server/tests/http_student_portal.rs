@@ -781,6 +781,99 @@ async fn test_login_rate_limit_cf_connecting_ip_one_over_falls_back() {
 }
 
 // ---------------------------------------------------------------------------
+// GET /student/library — Sprint 36
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_student_library_page_requires_auth() {
+    let app = common::spawn_app().await;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let resp = client.get(app.url("/student/library")).send().await.unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        resp.headers().get("location").and_then(|v| v.to_str().ok()),
+        Some("/student"),
+        "unauthenticated library request must redirect to /student"
+    );
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_student_library_page_authenticated() {
+    let app = common::spawn_app().await;
+    let student_id = common::create_student_account(&app, "lib1@test.com", "Lib1").await;
+    let cookie = common::issue_student_session(&app, student_id).await;
+    let resp = app.client
+        .get(app.url("/student/library"))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cc = resp.headers().get("cache-control").and_then(|v| v.to_str().ok()).unwrap_or("");
+    assert!(cc.contains("no-store"), "library page must carry Cache-Control: no-store");
+    let body = resp.text().await.unwrap();
+    assert!(body.contains("student-library.js"), "library page must embed student-library.js");
+    assert!(body.contains("sb-nav"), "library page must include nav bar");
+    assert!(
+        body.contains("aria-current=\"page\""),
+        "Library tab must carry aria-current=page"
+    );
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_student_dashboard_nav_bar_injected() {
+    let app = common::spawn_app().await;
+    let student_id = common::create_student_account(&app, "dash1@test.com", "Dash1").await;
+    let cookie = common::issue_student_session(&app, student_id).await;
+    let resp = app.client
+        .get(app.url("/student/dashboard"))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = resp.text().await.unwrap();
+    assert!(body.contains("sb-nav"), "dashboard must contain nav bar");
+    assert!(
+        body.contains("aria-current=\"page\""),
+        "Home tab must carry aria-current=page on dashboard"
+    );
+    assert!(
+        body.contains("/student/dashboard"),
+        "nav bar must include Home href"
+    );
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_student_dashboard_still_renders_after_nav_injection() {
+    let app = common::spawn_app().await;
+    let teacher_id = app.insert_teacher_no_password("tnav@test.com", "room-nav").await;
+    let student_id = common::create_student_account(&app, "dash2@test.com", "Dash2").await;
+    common::create_teacher_student_relationship(&app, teacher_id, student_id).await;
+    let cookie = common::issue_student_session(&app, student_id).await;
+    let resp = app.client
+        .get(app.url("/student/dashboard"))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = resp.text().await.unwrap();
+    assert!(body.contains("sb-nav"), "nav bar must be present after injection");
+    assert!(
+        body.contains("room-nav"),
+        "teacher links section must still render after nav injection"
+    );
+    app.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
 // GET /student/dashboard
 // ---------------------------------------------------------------------------
 

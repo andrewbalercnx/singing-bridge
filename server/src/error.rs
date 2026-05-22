@@ -53,6 +53,10 @@ pub enum AppError {
     UnsupportedFileType,
     #[error("invalid MIME type")]
     InvalidMime,
+    #[error("title is empty")]
+    TitleEmpty,
+    #[error("title too long")]
+    TitleTooLong,
     #[error(transparent)]
     Sqlx(#[from] sqlx::Error),
     #[error(transparent)]
@@ -86,6 +90,8 @@ impl AppError {
             AppError::ContentTypeMismatch => (StatusCode::UNPROCESSABLE_ENTITY, "content_type_mismatch"),
             AppError::UnsupportedFileType => (StatusCode::UNPROCESSABLE_ENTITY, "unsupported_file_type"),
             AppError::InvalidMime => (StatusCode::BAD_REQUEST, "INVALID_MIME"),
+            AppError::TitleEmpty => (StatusCode::BAD_REQUEST, "TITLE_EMPTY"),
+            AppError::TitleTooLong => (StatusCode::BAD_REQUEST, "TITLE_TOO_LONG"),
             AppError::Sqlx(_) | AppError::Io(_) | AppError::Internal(_) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal")
             }

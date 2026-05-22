@@ -7,7 +7,7 @@
 //             Cache-Control: no-store. /healthz body is fixed JSON.
 //             /api/dev-blob/* is only compiled and mounted in debug builds + dev mode.
 //             /api/media/:token is public — the token itself is the auth.
-// Last updated: Sprint 34 (2026-05-22) -- student library and teacher share routes added
+// Last updated: Sprint 36 (2026-05-22) -- student library page + PATCH title routes added
 
 pub mod dashboard;
 pub mod health;
@@ -38,7 +38,7 @@ use axum::{
     extract::{DefaultBodyLimit, OriginalUri, State},
     middleware,
     response::{Html, IntoResponse},
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
     Router,
 };
 
@@ -101,6 +101,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/student/auth",
             get(student_portal::get_student_auth).post(student_portal::post_student_auth))
         .route("/student/dashboard", get(student_portal::get_student_dashboard))
+        .route("/student/library", get(student_portal::get_student_library))
         .route("/student/recordings/:id", get(student_portal::get_student_recording))
         // Teacher invite send
         .route("/teach/:slug/students/invite",
@@ -123,6 +124,8 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(student_library::list_student_own))
         .route("/api/student/library/own/:id",
             delete(student_library::delete_student_own))
+        .route("/api/student/library/own/:id/title",
+            patch(student_library::patch_student_asset_title))
         .route("/api/student/library/own/:id/token",
             get(student_library::get_student_own_token))
         // Student shared library (teacher-granted accompaniments)

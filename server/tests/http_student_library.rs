@@ -2758,3 +2758,183 @@ async fn test_student_shared_token_malformed_share_404() {
     assert_eq!(r.status(), 404, "malformed share (shared_by != owner) token endpoint must return 404");
     app.shutdown().await;
 }
+
+// -------------------------------------------------------------------------
+// PATCH /api/student/library/own/:id/title — Sprint 36
+// -------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_patch_student_asset_title() {
+    let app = common::spawn_app().await;
+    let student_id = common::create_student_account(&app, "patch1@test.com", "Patch1").await;
+    let cookie = common::issue_student_session(&app, student_id).await;
+    let asset_id = common::seed_student_asset(&app, student_id, "Original Title").await;
+    let r = app.client
+        .patch(app.url(&format!("/api/student/library/own/{asset_id}/title")))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .header("content-type", "application/json")
+        .body(r#"{"title":"Renamed Title"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204, "valid rename should return 204");
+    // Verify the title was updated in the DB.
+    let (stored_title,): (String,) =
+        sqlx::query_as("SELECT title FROM student_assets WHERE id = $1")
+            .bind(asset_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(stored_title, "Renamed Title");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_patch_student_asset_title_unauthenticated() {
+    let app = common::spawn_app().await;
+    let student_id = common::create_student_account(&app, "patch2@test.com", "Patch2").await;
+    let asset_id = common::seed_student_asset(&app, student_id, "Title").await;
+    let r = app.client
+        .patch(app.url(&format!("/api/student/library/own/{asset_id}/title")))
+        .header("content-type", "application/json")
+        .body(r#"{"title":"New"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401, "missing cookie should return 401");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_patch_student_asset_title_not_owner() {
+    let app = common::spawn_app().await;
+    let sid_a = common::create_student_account(&app, "patch3a@test.com", "Patch3A").await;
+    let sid_b = common::create_student_account(&app, "patch3b@test.com", "Patch3B").await;
+    let cookie_b = common::issue_student_session(&app, sid_b).await;
+    let asset_id = common::seed_student_asset(&app, sid_a, "A Title").await;
+    let r = app.client
+        .patch(app.url(&format!("/api/student/library/own/{asset_id}/title")))
+        .header("cookie", format!("sb_student_session={cookie_b}"))
+        .header("content-type", "application/json")
+        .body(r#"{"title":"Stolen"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404, "student B cannot rename student A's asset");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_patch_student_asset_title_too_long() {
+    let app = common::spawn_app().await;
+    let student_id = common::create_student_account(&app, "patch4@test.com", "Patch4").await;
+    let cookie = common::issue_student_session(&app, student_id).await;
+    let asset_id = common::seed_student_asset(&app, student_id, "Short").await;
+    let long_title = "a".repeat(256);
+    let body = serde_json::json!({ "title": long_title }).to_string();
+    let r = app.client
+        .patch(app.url(&format!("/api/student/library/own/{asset_id}/title")))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .header("content-type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400, "256-char title should return 400");
+    let resp_body: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(resp_body["code"], "TITLE_TOO_LONG");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_patch_student_asset_title_empty() {
+    let app = common::spawn_app().await;
+    let student_id = common::create_student_account(&app, "patch5@test.com", "Patch5").await;
+    let cookie = common::issue_student_session(&app, student_id).await;
+    let asset_id = common::seed_student_asset(&app, student_id, "Has Title").await;
+    let r = app.client
+        .patch(app.url(&format!("/api/student/library/own/{asset_id}/title")))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .header("content-type", "application/json")
+        .body(r#"{"title":""}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400, "empty title should return 400");
+    let resp_body: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(resp_body["code"], "TITLE_EMPTY");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_patch_student_asset_title_max_length() {
+    let app = common::spawn_app().await;
+    let student_id = common::create_student_account(&app, "patch6@test.com", "Patch6").await;
+    let cookie = common::issue_student_session(&app, student_id).await;
+    let asset_id = common::seed_student_asset(&app, student_id, "Short").await;
+    let title_255 = "b".repeat(255);
+    let body = serde_json::json!({ "title": title_255 }).to_string();
+    let r = app.client
+        .patch(app.url(&format!("/api/student/library/own/{asset_id}/title")))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .header("content-type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204, "exactly-255-char title should be accepted");
+    let (stored,): (String,) =
+        sqlx::query_as("SELECT title FROM student_assets WHERE id = $1")
+            .bind(asset_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(stored.len(), 255, "255-char title should be stored correctly");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_patch_student_asset_title_wrong_content_type() {
+    let app = common::spawn_app().await;
+    let student_id = common::create_student_account(&app, "patch7@test.com", "Patch7").await;
+    let cookie = common::issue_student_session(&app, student_id).await;
+    let asset_id = common::seed_student_asset(&app, student_id, "Title").await;
+    let r = app.client
+        .patch(app.url(&format!("/api/student/library/own/{asset_id}/title")))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .header("content-type", "text/plain")
+        .body("title=New")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 415, "text/plain content-type should return 415 Unsupported Media Type");
+    app.shutdown().await;
+}
+
+// -------------------------------------------------------------------------
+// Regression guard — Sprint 36
+// -------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_student_library_own_endpoint_unaffected() {
+    // GET /api/student/library/own must return the correct schema after adding the PATCH handler.
+    let app = common::spawn_app().await;
+    let student_id = common::create_student_account(&app, "regown@test.com", "RegOwn").await;
+    let cookie = common::issue_student_session(&app, student_id).await;
+    let _asset_id = common::seed_student_asset(&app, student_id, "Regression Track").await;
+    let r = app.client
+        .get(app.url("/api/student/library/own"))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body: serde_json::Value = r.json().await.unwrap();
+    let assets = body["assets"].as_array().expect("should return assets array");
+    assert!(!assets.is_empty(), "seeded asset should appear in list");
+    let asset = &assets[0];
+    assert!(asset["id"].as_i64().is_some(), "asset must have id");
+    assert!(asset["title"].as_str().is_some(), "asset must have title");
+    assert!(asset["mime_type"].as_str().is_some(), "asset must have mime_type");
+    app.shutdown().await;
+}

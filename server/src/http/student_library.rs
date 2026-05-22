@@ -1,34 +1,512 @@
 // File: server/src/http/student_library.rs
 // Purpose: Student personal library endpoints — upload, list, delete, media token.
-// Role: POST /api/student/library/upload, GET/DELETE /api/student/library/own/:id,
+// Role: POST /api/student/library/upload, GET /DELETE /api/student/library/own/:id,
 //       GET /api/student/library/own/:id/token, GET /api/student/library/shared,
 //       GET /api/student/library/shared/:accompaniment_id/token
-// Exports: routes, detect_audio_magic, parse_wav_duration, parse_mp3_duration, STUDENT_UPLOAD_MAX_BYTES
+// Exports: post_student_upload, list_student_own, delete_student_own,
+//          get_student_own_token, list_student_shared, get_student_shared_token,
+//          detect_audio_magic, parse_wav_duration, parse_mp3_duration,
+//          STUDENT_UPLOAD_MAX_BYTES
 // Depends: axum, sqlx, AppState, MediaTokenStore, student auth
-// Last updated: Sprint 34 (2026-05-22) -- TDD red phase: stubs only, no routes yet
+// Invariants: All endpoints require valid sb_student_session cookie.
+//             Content-Type header is ignored; magic bytes are the sole arbiter.
+//             Media tokens issued with 300s TTL and no-cache flag set.
+//             GET /api/student/library/shared: max 200 accompaniments, 20 variants each.
+//             Only non-deleted, active-shared accompaniments with wav_blob_key appear.
+// Last updated: Sprint 34 (2026-05-22) -- initial implementation
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::{
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Json, Response},
+};
+use serde::{Deserialize, Serialize};
+
+use crate::auth::student::{resolve_student_from_cookie, StudentAccountId};
+use crate::blob::BlobStore;
+use crate::error::{AppError, Result};
+use crate::state::AppState;
 
 pub(crate) const STUDENT_UPLOAD_MAX_BYTES: usize = 100 * 1024 * 1024;
+
+const STUDENT_TOKEN_TTL: Duration = Duration::from_secs(300);
+
+// ---------------------------------------------------------------------------
+// Audio magic-byte detection
+// ---------------------------------------------------------------------------
 
 /// Detect audio magic bytes. Returns `Some("audio/wav")` or `Some("audio/mpeg")`.
 /// Returns `None` for any other content (PDF, MIDI, MP4, etc.).
 /// Content-Type header is ignored — magic bytes are the sole arbiter.
-pub(crate) fn detect_audio_magic(_buf: &[u8]) -> Option<&'static str> {
-    todo!("not yet implemented")
+pub(crate) fn detect_audio_magic(buf: &[u8]) -> Option<&'static str> {
+    if buf.len() >= 12 && &buf[0..4] == b"RIFF" && &buf[8..12] == b"WAVE" {
+        return Some("audio/wav");
+    }
+    if buf.len() >= 3 && &buf[0..3] == b"ID3" {
+        return Some("audio/mpeg");
+    }
+    if buf.len() >= 2 && buf[0] == 0xFF && matches!(buf[1], 0xFB | 0xF3 | 0xF2) {
+        return Some("audio/mpeg");
+    }
+    None
 }
+
+// ---------------------------------------------------------------------------
+// WAV duration parsing
+// ---------------------------------------------------------------------------
 
 /// Parse WAV PCM duration from a 44-byte header.
 /// Reads byte_rate at [28..32], verifies b"data" at [36..40], reads data_size at [40..44].
 /// Returns Some(data_size / byte_rate) if all checks pass, else None.
-pub(crate) fn parse_wav_duration(_header_bytes: &[u8]) -> Option<i32> {
-    todo!("not yet implemented")
+pub(crate) fn parse_wav_duration(header_bytes: &[u8]) -> Option<i32> {
+    if header_bytes.len() < 44 {
+        return None;
+    }
+    if &header_bytes[36..40] != b"data" {
+        return None;
+    }
+    let byte_rate = u32::from_le_bytes(header_bytes[28..32].try_into().ok()?) as i64;
+    let data_size = u32::from_le_bytes(header_bytes[40..44].try_into().ok()?) as i64;
+    if byte_rate == 0 {
+        return None;
+    }
+    Some((data_size / byte_rate) as i32)
 }
+
+// ---------------------------------------------------------------------------
+// MP3 duration parsing
+// ---------------------------------------------------------------------------
+
+/// MPEG1 Layer3 bitrate table (kbps) indexed by bits [7:4] of frame header byte 2.
+/// Index 0 = free bitrate (unsupported), 15 = bad.
+const MPEG1_L3_BITRATES_KBPS: [u32; 16] = [
+    0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0,
+];
 
 /// Parse MP3 duration from the full upload body.
 /// Scans for TLEN ID3v2 frame (ms → s); if absent, estimates from first audio frame bitrate.
 /// Returns None on any parse failure.
-pub(crate) fn parse_mp3_duration(_buf: &[u8]) -> Option<i32> {
-    todo!("not yet implemented")
+pub(crate) fn parse_mp3_duration(buf: &[u8]) -> Option<i32> {
+    // Try TLEN in ID3v2 header.
+    if buf.len() >= 10 && &buf[0..3] == b"ID3" {
+        if let Some(ms) = parse_id3v2_tlen(buf) {
+            let secs = (ms / 1000).max(0);
+            return Some(secs as i32);
+        }
+    }
+    // Fallback: find first audio sync frame and estimate from bitrate.
+    estimate_mp3_duration_from_bitrate(buf)
 }
+
+fn parse_id3v2_tlen(buf: &[u8]) -> Option<u64> {
+    // Tag size is syncsafe integer in bytes [6..10].
+    let tag_size = syncsafe_to_u32(&buf[6..10])?;
+    let tag_end = 10 + tag_size as usize;
+    if buf.len() < tag_end {
+        return None;
+    }
+    let frames = &buf[10..tag_end];
+    let mut pos = 0usize;
+    while pos + 10 <= frames.len() {
+        let frame_id = &frames[pos..pos + 4];
+        let frame_size = u32::from_be_bytes(frames[pos + 4..pos + 8].try_into().ok()?) as usize;
+        pos += 10;
+        if pos + frame_size > frames.len() {
+            break;
+        }
+        if frame_id == b"TLEN" && frame_size >= 1 {
+            // Byte 0 is text encoding (0 = Latin-1). Skip it.
+            let text = &frames[pos + 1..pos + frame_size];
+            let s = std::str::from_utf8(text).ok()?;
+            let ms: u64 = s.trim_end_matches('\0').parse().ok()?;
+            return Some(ms);
+        }
+        pos += frame_size;
+    }
+    None
+}
+
+fn syncsafe_to_u32(b: &[u8]) -> Option<u32> {
+    if b.len() < 4 {
+        return None;
+    }
+    Some(
+        ((b[0] as u32) << 21)
+            | ((b[1] as u32) << 14)
+            | ((b[2] as u32) << 7)
+            | (b[3] as u32),
+    )
+}
+
+fn estimate_mp3_duration_from_bitrate(buf: &[u8]) -> Option<i32> {
+    // Find first MPEG sync frame (0xFF F*/E*/FA-FF FB-FD FE FF are MPEG).
+    for i in 0..buf.len().saturating_sub(3) {
+        if buf[i] == 0xFF && matches!(buf[i + 1], 0xFB | 0xF3 | 0xF2) {
+            let bitrate_idx = (buf[i + 2] >> 4) as usize;
+            let bitrate_kbps = MPEG1_L3_BITRATES_KBPS.get(bitrate_idx).copied()?;
+            if bitrate_kbps == 0 {
+                return None;
+            }
+            let bitrate_bps = bitrate_kbps * 1000;
+            let duration_s = (buf.len() as u64 * 8) / bitrate_bps as u64;
+            return Some(duration_s as i32);
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/student/library/upload
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub(crate) struct UploadResponse {
+    id: i64,
+    title: String,
+    mime_type: String,
+    file_size_bytes: i64,
+    duration_s: Option<i32>,
+    created_at: i64,
+}
+
+pub(crate) async fn post_student_upload(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
+    let student_id = require_student_auth(&state, &headers).await?;
+
+    let mime_type = detect_audio_magic(&body).ok_or(AppError::UnsupportedFileType)?;
+    let file_size = body.len() as i64;
+
+    let duration_s = match mime_type {
+        "audio/wav" => parse_wav_duration(&body),
+        "audio/mpeg" => parse_mp3_duration(&body),
+        _ => None,
+    };
+
+    let ext = if mime_type == "audio/wav" { "wav" } else { "mp3" };
+    let blob_key = format!("student-assets/{}.{ext}", uuid::Uuid::new_v4());
+
+    let title = headers
+        .get("x-title")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("Untitled")
+        .to_string();
+
+    state
+        .blob
+        .put(&blob_key, Box::pin(std::io::Cursor::new(body.to_vec())))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string().into()))?;
+
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let (id,): (i64,) = sqlx::query_as(
+        "INSERT INTO student_assets (student_id, title, mime_type, file_size_bytes, duration_s, blob_key, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+    )
+    .bind(student_id.0)
+    .bind(&title)
+    .bind(mime_type)
+    .bind(file_size)
+    .bind(duration_s)
+    .bind(&blob_key)
+    .bind(now)
+    .fetch_one(&state.db)
+    .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(UploadResponse {
+            id,
+            title,
+            mime_type: mime_type.to_string(),
+            file_size_bytes: file_size,
+            duration_s,
+            created_at: now,
+        }),
+    ).into_response())
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/student/library/own
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct OwnAsset {
+    id: i64,
+    title: String,
+    mime_type: String,
+    file_size_bytes: i64,
+    duration_s: Option<i32>,
+    created_at: i64,
+    token: String,
+}
+
+pub(crate) async fn list_student_own(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let student_id = require_student_auth(&state, &headers).await?;
+
+    let rows: Vec<(i64, String, String, i64, Option<i32>, i64, Option<String>)> =
+        sqlx::query_as(
+            "SELECT id, title, mime_type, file_size_bytes, duration_s, created_at, blob_key
+             FROM student_assets
+             WHERE student_id = $1 AND deleted_at IS NULL
+             ORDER BY created_at DESC",
+        )
+        .bind(student_id.0)
+        .fetch_all(&state.db)
+        .await?;
+
+    let assets: Vec<OwnAsset> = rows
+        .into_iter()
+        .filter_map(|(id, title, mime_type, file_size_bytes, duration_s, created_at, blob_key_opt)| {
+            let key = blob_key_opt?;
+            let token = state.media_tokens.insert(key, STUDENT_TOKEN_TTL, true);
+            Some(OwnAsset { id, title, mime_type, file_size_bytes, duration_s, created_at, token })
+        })
+        .collect();
+
+    Ok((
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(serde_json::json!({ "assets": assets })),
+    ).into_response())
+}
+
+// ---------------------------------------------------------------------------
+// DELETE /api/student/library/own/:id
+// ---------------------------------------------------------------------------
+
+pub(crate) async fn delete_student_own(
+    State(state): State<Arc<AppState>>,
+    Path((asset_id,)): Path<(i64,)>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let student_id = require_student_auth(&state, &headers).await?;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+
+    let row: Option<(Option<String>,)> = sqlx::query_as(
+        "UPDATE student_assets SET deleted_at = $1
+         WHERE id = $2 AND student_id = $3 AND deleted_at IS NULL
+         RETURNING blob_key",
+    )
+    .bind(now)
+    .bind(asset_id)
+    .bind(student_id.0)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let (blob_key_opt,) = row.ok_or(AppError::NotFound)?;
+    if let Some(key) = blob_key_opt {
+        state.media_tokens.invalidate_by_blob_keys(&[key]);
+    }
+
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/student/library/own/:id/token
+// ---------------------------------------------------------------------------
+
+pub(crate) async fn get_student_own_token(
+    State(state): State<Arc<AppState>>,
+    Path((asset_id,)): Path<(i64,)>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let student_id = require_student_auth(&state, &headers).await?;
+
+    let row: Option<(Option<String>,)> = sqlx::query_as(
+        "SELECT blob_key FROM student_assets
+         WHERE id = $1 AND student_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(asset_id)
+    .bind(student_id.0)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let (blob_key_opt,) = row.ok_or(AppError::NotFound)?;
+    let blob_key = blob_key_opt.ok_or(AppError::NotFound)?;
+
+    let token = state.media_tokens.insert(blob_key, STUDENT_TOKEN_TTL, true);
+
+    Ok((
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(serde_json::json!({ "token": token })),
+    ).into_response())
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/student/library/shared
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct SharedVariant {
+    id: i64,
+    label: String,
+    tempo_pct: i32,
+    transpose_semitones: i32,
+    created_at: i64,
+}
+
+#[derive(Serialize)]
+struct SharedAccompaniment {
+    id: i64,
+    title: String,
+    has_score: bool,
+    variants: Vec<SharedVariant>,
+}
+
+pub(crate) async fn list_student_shared(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let student_id = require_student_auth(&state, &headers).await?;
+
+    // Fetch up to 200 accompaniments shared to this student via active teacher relationships.
+    let acc_rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
+        "SELECT a.id, a.title, a.page_blob_keys_json
+         FROM accompaniment_shares s
+         JOIN accompaniments a ON a.id = s.accompaniment_id
+         JOIN teacher_students ts ON ts.teacher_id = s.shared_by
+                                 AND ts.student_id = s.student_id
+         WHERE s.student_id = $1
+           AND a.deleted_at IS NULL
+           AND ts.status = 'active'
+         ORDER BY a.id DESC
+         LIMIT 200",
+    )
+    .bind(student_id.0)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut accompaniments: Vec<SharedAccompaniment> = Vec::with_capacity(acc_rows.len());
+
+    for (acc_id, title, pages_json) in acc_rows {
+        let has_score = pages_json
+            .as_deref()
+            .map(|s| {
+                serde_json::from_str::<serde_json::Value>(s)
+                    .map(|v| !v.as_array().map(|a| a.is_empty()).unwrap_or(true))
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+
+        let variant_rows: Vec<(i64, String, i32, i32, i64)> = sqlx::query_as(
+            "SELECT id, label, tempo_pct, transpose_semitones, created_at
+             FROM accompaniment_variants
+             WHERE accompaniment_id = $1
+               AND deleted_at IS NULL
+               AND wav_blob_key IS NOT NULL
+             ORDER BY created_at ASC
+             LIMIT 20",
+        )
+        .bind(acc_id)
+        .fetch_all(&state.db)
+        .await?;
+
+        let variants = variant_rows
+            .into_iter()
+            .map(|(id, label, tempo_pct, transpose_semitones, created_at)| SharedVariant {
+                id,
+                label,
+                tempo_pct,
+                transpose_semitones,
+                created_at,
+            })
+            .collect();
+
+        accompaniments.push(SharedAccompaniment { id: acc_id, title, has_score, variants });
+    }
+
+    Ok((
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(serde_json::json!({ "accompaniments": accompaniments })),
+    ).into_response())
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/student/library/shared/:accompaniment_id/token?variant_id=N
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub(crate) struct SharedTokenQuery {
+    variant_id: i64,
+}
+
+pub(crate) async fn get_student_shared_token(
+    State(state): State<Arc<AppState>>,
+    Path((accompaniment_id,)): Path<(i64,)>,
+    Query(q): Query<SharedTokenQuery>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let student_id = require_student_auth(&state, &headers).await?;
+
+    // Verify the student has an active share for this accompaniment.
+    let share: Option<(i64,)> = sqlx::query_as(
+        "SELECT s.accompaniment_id
+         FROM accompaniment_shares s
+         JOIN teacher_students ts ON ts.teacher_id = s.shared_by
+                                 AND ts.student_id = s.student_id
+         WHERE s.accompaniment_id = $1
+           AND s.student_id = $2
+           AND ts.status = 'active'",
+    )
+    .bind(accompaniment_id)
+    .bind(student_id.0)
+    .fetch_optional(&state.db)
+    .await?;
+
+    if share.is_none() {
+        return Err(AppError::NotFound);
+    }
+
+    // Verify the variant belongs to this accompaniment, has a wav_blob_key, and is not deleted.
+    let row: Option<(Option<String>,)> = sqlx::query_as(
+        "SELECT wav_blob_key FROM accompaniment_variants
+         WHERE id = $1
+           AND accompaniment_id = $2
+           AND wav_blob_key IS NOT NULL
+           AND deleted_at IS NULL",
+    )
+    .bind(q.variant_id)
+    .bind(accompaniment_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let (wav_blob_key_opt,) = row.ok_or(AppError::NotFound)?;
+    let wav_blob_key = wav_blob_key_opt.ok_or(AppError::NotFound)?;
+
+    let token = state.media_tokens.insert(wav_blob_key, STUDENT_TOKEN_TTL, true);
+
+    Ok((
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(serde_json::json!({ "token": token })),
+    ).into_response())
+}
+
+// ---------------------------------------------------------------------------
+// Auth helper
+// ---------------------------------------------------------------------------
+
+async fn require_student_auth(state: &AppState, headers: &HeaderMap) -> Result<StudentAccountId> {
+    resolve_student_from_cookie(&state.db, headers)
+        .await
+        .ok_or(AppError::Unauthorized)
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests
+// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {

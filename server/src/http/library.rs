@@ -1458,7 +1458,7 @@ async fn require_auth(state: &AppState, headers: &HeaderMap) -> Result<i64> {
         .ok_or(AppError::Unauthorized)
 }
 
-async fn require_slug_owner(state: &AppState, teacher_id: i64, raw_slug: &str) -> Result<()> {
+pub(crate) async fn require_slug_owner(state: &AppState, teacher_id: i64, raw_slug: &str) -> Result<()> {
     let slug = validate(raw_slug).map_err(|_| AppError::NotFound)?;
     let (owned,): (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM teachers WHERE id = $1 AND slug = $2",

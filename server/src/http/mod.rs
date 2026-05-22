@@ -109,6 +109,26 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(teacher_invite::get_teacher_students))
         .route("/teach/:slug/students/:student_id/revoke",
             post(teacher_invite::post_revoke_student))
+        // Teacher shares (accompaniment → student)
+        .route("/teach/:slug/library/assets/:id/shares",
+            get(teacher_shares::list_shares).post(teacher_shares::post_shares))
+        .route("/teach/:slug/library/assets/:id/shares/:student_id",
+            delete(teacher_shares::delete_share))
+        // Student personal library
+        .route("/api/student/library/upload",
+            post(student_library::post_student_upload)
+                .layer(DefaultBodyLimit::max(student_library::STUDENT_UPLOAD_MAX_BYTES)))
+        .route("/api/student/library/own",
+            get(student_library::list_student_own))
+        .route("/api/student/library/own/:id",
+            delete(student_library::delete_student_own))
+        .route("/api/student/library/own/:id/token",
+            get(student_library::get_student_own_token))
+        // Student shared library (teacher-granted accompaniments)
+        .route("/api/student/library/shared",
+            get(student_library::list_student_shared))
+        .route("/api/student/library/shared/:accompaniment_id/token",
+            get(student_library::get_student_shared_token))
         .merge(static_assets::routes(&state.config));
 
     // Dev-only blob serving (compile-time gated to debug builds).

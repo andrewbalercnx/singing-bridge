@@ -951,6 +951,75 @@ def preflight_code_review(
     )
 
 
+def _check_diff_size(
+    sprint: str,
+    repo_root: Path,
+    threshold: int,
+    large_diff_override: bool,
+) -> None:
+    """Abort when the diff exceeds threshold files unless --large-diff was passed.
+
+    Large diffs cause reviewer timeouts (300 s) and noisy findings. The right
+    fix is a narrower sprint or a subsystem-scoped review, not a wider timeout.
+    Prints a split-guidance message so the operator knows what to do next.
+    """
+    changed = get_changed_files(sprint=sprint, repo_root=repo_root)
+    n = len(changed)
+    if n <= threshold:
+        return
+    subsystems: dict[str, int] = {}
+    for f in changed:
+        parts = Path(f).parts
+        top = parts[0] if len(parts) > 1 else "root"
+        subsystems[top] = subsystems.get(top, 0) + 1
+    subsystem_lines = "\n".join(
+        f"    {k}: {v} file(s)" for k, v in sorted(subsystems.items(), key=lambda x: -x[1])
+    )
+    if large_diff_override:
+        print(
+            f"\n  LARGE DIFF WARNING: {n} files changed (threshold {threshold}).\n"
+            f"  Proceeding with --large-diff override (recorded in metrics).\n"
+            f"  Breakdown by top-level directory:\n{subsystem_lines}\n"
+            f"  Consider splitting the sprint or using --lenses to narrow focus.\n"
+        )
+        return
+    print(file=sys.stderr)
+    print(
+        f"ERROR: diff is {n} files — exceeds the {threshold}-file review threshold.",
+        file=sys.stderr,
+    )
+    print(
+        f"Breakdown by top-level directory:\n{subsystem_lines}",
+        file=sys.stderr,
+    )
+    print(file=sys.stderr)
+    print("Options:", file=sys.stderr)
+    print(
+        "  1. Split the sprint: commit only the files for one subsystem, review,",
+        file=sys.stderr,
+    )
+    print(
+        "     then commit the rest in a follow-on pass.", file=sys.stderr,
+    )
+    print(
+        "  2. Narrow lenses: --lenses security,code_quality reduces reviewer load",
+        file=sys.stderr,
+    )
+    print(
+        "     but drops test_quality and domain coverage.", file=sys.stderr,
+    )
+    print(
+        "  3. Override: --large-diff acknowledges the risk and proceeds.",
+        file=sys.stderr,
+    )
+    print(
+        "     This is recorded in metrics as large_diff_override=true.",
+        file=sys.stderr,
+    )
+    print(file=sys.stderr)
+    sys.exit(5)
+
+
 def _get_sprint_base_sha(sprint: str, repo_root: Path) -> str | None:
     """Return the sprint base commit SHA, or None if not recorded."""
     base_file = repo_root / f".sprint-base-commit-{sprint}"
@@ -2540,6 +2609,20 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
              "pass before implementation. Use when a test intentionally covers "
              "already-correct existing behaviour.",
     )
+    parser.add_argument(
+        "--large-diff", action="store_true",
+        help="(code/tests review only) acknowledge that the diff exceeds the "
+             "recommended file count and proceed anyway. Recorded in metrics "
+             "as large_diff_override=true. Consider splitting the sprint or "
+             "using --scope to narrow the review instead.",
+    )
+    parser.add_argument(
+        "--large-diff-threshold", type=int, default=None,
+        metavar="N",
+        help="Override the file-count threshold for the large-diff gate "
+             "(default: large_diff_threshold from council-config.json, "
+             "or 25 if absent). Useful for projects with many small files.",
+    )
     return parser.parse_args(argv)
 
 
@@ -2997,6 +3080,17 @@ def main():
     config_path = repo_root / "scripts" / "council-config.json"
     config = load_config(config_path)
 
+    # ----- Diff size gate (code / tests reviews only) -----
+    if review_type in ("code", "tests"):
+        threshold = (
+            ns.large_diff_threshold
+            or config["council"].get("large_diff_threshold", 25)
+        )
+        _check_diff_size(
+            sprint, repo_root, threshold,
+            large_diff_override=getattr(ns, "large_diff", False),
+        )
+
     # Honour auto_lenses_code_default from config unless --lenses was
     # given explicitly on the CLI (explicit always wins).
     if (review_type == "code"
@@ -3185,6 +3279,8 @@ def main():
     )
     if getattr(ns, "skip_tracker_check", False):
         prompt_token_estimates["tracker_check_skipped"] = True
+    if getattr(ns, "large_diff", False):
+        prompt_token_estimates["large_diff_override"] = True
 
     council_dir = _prepare_council_dir(repo_root, config)
     member_labels = {m["role"]: m["label"] for m in active_members}

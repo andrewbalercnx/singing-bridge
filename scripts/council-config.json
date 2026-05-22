@@ -20,6 +20,7 @@
     "codex_stagger_seconds": 2,
     "retry_delay_seconds": 5,
     "sprint_size_high_warning_threshold": 6,
+    "large_diff_threshold": 25,
     "members": [
       {
         "role": "security",

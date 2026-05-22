@@ -231,6 +231,13 @@ test_quality if `tests/` changed; domain if `knowledge/` changed).
 state machine and the `RECURRING` auto-demotion rule.
 
 **Council tuning**:
+- **Large-diff gate:** code and tests reviews abort when the diff
+  exceeds `large_diff_threshold` files (default 25, set in
+  `scripts/council-config.json`). The gate prints a subsystem
+  breakdown and three options: split the sprint, narrow lenses, or
+  `--large-diff` to override (recorded in metrics). The right fix
+  is almost always splitting — reviewer timeouts and noisy findings
+  are symptoms of a sprint spanning too many independent subsystems.
 - When the diff is narrow — e.g. tests-only, a docs-only touch, a
   knowledge-base refresh — prefer `--auto-lenses` on the code
   review. Skipping irrelevant lenses cuts round time ~50% and keeps

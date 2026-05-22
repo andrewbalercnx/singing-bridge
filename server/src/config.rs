@@ -11,7 +11,7 @@
 //             accomp_upload_max_bytes: 1..=200 MB in prod (SB_UPLOAD_MAX_BYTES env var).
 //             student_upload_max_bytes: 1 MB..=500 MB in prod (SB_STUDENT_UPLOAD_MAX_BYTES env var).
 //             migrate_url (SB_MIGRATE_URL) must include sslmode=verify-full in prod if set.
-// Last updated: Sprint 27 (2026-05-20) -- SB_UPLOAD_MAX_BYTES configurable; migrate URL TLS check
+// Last updated: Sprint 34 (2026-05-22) -- SB_STUDENT_UPLOAD_MAX_BYTES with floor/ceiling validation
 
 use std::net::SocketAddr;
 

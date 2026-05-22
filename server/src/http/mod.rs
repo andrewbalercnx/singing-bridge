@@ -7,7 +7,7 @@
 //             Cache-Control: no-store. /healthz body is fixed JSON.
 //             /api/dev-blob/* is only compiled and mounted in debug builds + dev mode.
 //             /api/media/:token is public — the token itself is the auth.
-// Last updated: Sprint 33 (2026-05-22) -- split /student GET+POST into separate routes
+// Last updated: Sprint 34 (2026-05-22) -- student library and teacher share routes added
 
 pub mod dashboard;
 pub mod health;

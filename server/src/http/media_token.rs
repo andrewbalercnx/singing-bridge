@@ -7,7 +7,7 @@
 //             if still at cap, oldest entry is evicted (by expires_at).
 //             expired and unknown tokens both return None from get_blob_key (no oracle).
 //             Tokens are invalidated by blob_key on session teardown / asset deletion.
-// Last updated: Sprint 14 (2026-04-23) -- no_cache flag for accompaniment tokens
+// Last updated: Sprint 34 (2026-05-22) -- StudentAsset and SharedAccompaniment grant types; get_expires_at
 
 use std::time::{Duration, Instant};
 

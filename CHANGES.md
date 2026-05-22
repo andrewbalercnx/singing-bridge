@@ -11,6 +11,27 @@
 > **Commit:** `<sha>`
 > ```
 
+## Sprint 34: Student Portal — Library Data Layer — 2026-05-22
+
+**Files changed:**
+- `server/migrations/0018_student_assets.sql` — student_assets table (WAV/MP3 uploads, soft delete)
+- `server/migrations/0019_accompaniment_shares.sql` — accompaniment_shares table (teacher→student grants)
+- `server/migrations/0020_practice_recordings.sql` — practice_recordings table (optional FKs to asset/accompaniment)
+- `server/migrations/0021_nullable_wav_blob_key.sql` — make wav_blob_key nullable in accompaniment_variants
+- `server/src/http/student_library.rs` — post_student_upload (magic-byte MIME, WAV/MP3 duration parse, blob cleanup on DB fail), list_student_own, delete_student_own, get_student_own_token, list_student_shared (shared_by invariant, variant cap 20 DESC), get_student_shared_token; fetch_shared_variants helper
+- `server/src/http/teacher_shares.rs` — list_shares, post_shares (idempotent ON CONFLICT DO NOTHING, ≤50 student_ids), delete_share
+- `server/src/http/media_token.rs` — StudentAsset and SharedAccompaniment grant types; get_expires_at
+- `server/src/http/mod.rs` — student library and teacher share routes wired
+- `server/src/http/library.rs` — require_auth and require_slug_owner made pub(crate) for teacher_shares reuse
+- `server/src/cleanup.rs` — student_assets and practice_recordings blob purge; STUDENT_BLOB_GRACE_SECS pub(crate)
+- `server/src/config.rs` — student_upload_max_bytes field; SB_STUDENT_UPLOAD_MAX_BYTES env var; 1MB floor / 500MB ceiling validation
+- `server/src/error.rs` — InvalidMime variant (400 INVALID_MIME)
+- `server/tests/http_student_library.rs` — 92 integration tests covering all endpoints, auth, isolation, token TTLs, variant cap, malformed-share regression
+- `server/tests/common/mod.rs` — student_upload_max_bytes in TestOpts
+- `knowledge/architecture/accompaniment.md` — sharing mechanism, student assets, token grant types documented
+
+**Commit:** `7a3f625`
+
 ## Sprint 32D: Student return auth + dashboard cleanup — 2026-05-22
 
 **Files changed:**

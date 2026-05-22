@@ -1282,14 +1282,14 @@ Design documents: `Documentation/student-portal-design.md` and
 - Media token issued for a shared accompaniment works for the correct student; 403 for another
 - Media token issued for own student asset works for owner; 403 for another student
 
-**Status:** PENDING
+**Status:** COMPLETE — 2026-05-22, commit `7a3f625` (code review APPROVED R11, forced convergence — 113/113 findings resolved)
 
 ---
 
-## Sprint 35: Student Portal — Teacher Share UI
+## Sprint 35: Student Portal — Teacher Share UI & Student Management Dashboard
 
-**Goal:** Teachers can share library items with specific students directly from the
-library page, with immediate visibility of who has access.
+**Goal:** Teachers can share library items with specific students and invite students
+proactively from the dashboard — without needing to be mid-lesson.
 
 **Deliverables:**
 
@@ -1301,6 +1301,14 @@ library page, with immediate visibility of who has access.
   `GET .../shares`); absent when N = 0
 - Empty state in modal when teacher has no active students: explanatory text with link
   to Students tab
+- **"Invite student" button** added to the Students panel on the teacher dashboard
+  (`dashboard.js` / dashboard HTML); opens the existing `/teach/:slug/students/invite`
+  form (or an inline modal) so teachers can invite students without being mid-lesson
+- **Expiry date** shown on each pending invitation row in the Students panel
+- **"Resend" action** on pending invitation rows: reissues a fresh token and email for
+  invitations that have expired or not yet been claimed
+- **"Cancel" action** on pending invitation rows: revokes the pending invitation before
+  it is claimed (soft-delete / consumed_at mark)
 - Existing library page layout and interactions unchanged
 
 **Exit criteria:**
@@ -1310,7 +1318,12 @@ library page, with immediate visibility of who has access.
 - Teacher opens modal again; that student is pre-ticked; teacher unticks and saves; badge
   disappears
 - Teacher with no active students sees empty-state message in modal
-- No regressions to existing library upload, OMR trigger, or variant management flows
+- Teacher can click "Invite student" from the dashboard Students panel and send an invite
+  without being in an active lesson
+- Pending invitation rows show expiry date; Resend issues a fresh invite email; Cancel
+  removes the row immediately
+- No regressions to existing library upload, OMR trigger, variant management, or
+  lobby-inline invite flows
 
 **Status:** PENDING
 

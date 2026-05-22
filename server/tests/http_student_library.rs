@@ -1,8 +1,8 @@
 // File: server/tests/http_student_library.rs
 // Purpose: Integration tests for student library HTTP API — upload, own library, shared library,
 //          media tokens, teacher share management, and practice recordings FK constraints.
-// Role: TDD red phase — all tests fail until Sprint 34 implementation is complete.
-// Last updated: Sprint 34 (2026-05-22) -- TDD red phase
+// Role: Integration test suite for student library data layer; all tests green as of Sprint 34.
+// Last updated: Sprint 34 (2026-05-22) -- green phase complete; malformed-share regression tests added
 
 mod common;
 

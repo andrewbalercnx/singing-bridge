@@ -19,7 +19,7 @@ Exports:
   - find_untracked_source_files, preflight_code_review,
     PreflightResult -- Sprint 2 pre-flight check surface
 
-Last updated: Sprint 32D (2026-05-22) -- preserve metrics JSONL across council dir wipe
+Last updated: Sprint 34 (2026-05-22) -- quorum threshold is 3; fallback_consolidation used when Codex/Gemini fail
 
 Council of Experts review system for pair programming workflow.
 

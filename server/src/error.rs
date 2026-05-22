@@ -6,7 +6,7 @@
 // Depends: axum, serde, thiserror, sqlx
 // Invariants: every variant maps to a stable (status, code) pair; JSON body
 //             always carries {code, message}.
-// Last updated: Sprint 12a (2026-04-21) -- sidecar + upload error variants
+// Last updated: Sprint 34 (2026-05-22) -- InvalidMime variant for student upload MIME rejection
 
 use std::borrow::Cow;
 

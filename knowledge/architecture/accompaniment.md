@@ -1,6 +1,6 @@
 # Accompaniment library architecture
 
-**Last updated:** Sprint 33 (2026-05-22)
+**Last updated:** Sprint 34 (2026-05-22)
 
 ## Overview
 
@@ -41,9 +41,42 @@ Error codes → AppError mapping:
 - `AUDIVERIS_MISSING` / `FLUIDSYNTH_MISSING` → `SidecarUnavailable` (503)
 - All other codes → `SidecarBadInput` (422); raw message logged server-side, not exposed in HTTP response
 
+## Accompaniment sharing (Sprint 34)
+
+Teachers can share individual accompaniments with specific students via the `accompaniment_shares` table (migration `0019`). Sharing is idempotent: `INSERT … ON CONFLICT DO NOTHING`.
+
+**Invariant:** Only rows where `shared_by = accompaniment.teacher_id` are treated as valid shares. Malformed rows (shared_by ≠ teacher_id) are silently excluded from all student-facing queries and token endpoints.
+
+```
+POST   /teach/:slug/library/:id/share          — add share (idempotent)
+DELETE /teach/:slug/library/:id/share/:stud_id — remove share
+GET    /teach/:slug/library/:id/shares         — list current shares
+GET    /api/student/library/shared             — student lists their shared accompaniments
+POST   /api/student/library/shared/:id/token   — student gets media token for a variant
+```
+
+The `GET /api/student/library/shared` endpoint returns max 200 accompaniments, each with up to 20 variants (newest DESC).
+
+## Student assets (Sprint 34)
+
+Students can upload their own WAV/MP3 practice recordings via `POST /api/student/library/upload`, stored in `student_assets` (migration `0018`). WAV duration is parsed from the RIFF header; MP3 duration is estimated from the ID3 TLEN frame or bitrate. Asset management routes:
+
+```
+GET    /api/student/library/own        — list own (non-deleted) assets, max 200
+DELETE /api/student/library/own/:id    — soft-delete
+POST   /api/student/library/own/:id/token — media token for own asset
+```
+
+Practice recording metadata is stored in `practice_recordings` (migration `0020`); upload/playback API is Sprint 38.
+
 ## Media tokens
 
 `GET /api/media/:token` is public — the 64-hex-char token is the auth. Tokens are issued by `GET /teach/:slug/library/assets/:id` and invalidated on asset/variant delete. Both unknown and expired tokens return 404 (no oracle).
+
+Three token grant types exist:
+- **TeacherAccompaniment** (original) — teacher session required; checks accompaniment ownership
+- **StudentAsset** (Sprint 34) — student session; checks `student_assets.student_id`; 5-minute TTL
+- **SharedAccompaniment** (Sprint 34) — student session; checks `accompaniment_shares` + `shared_by = teacher_id`; 5-minute TTL
 
 ## OMR queue (Sprint 33)
 

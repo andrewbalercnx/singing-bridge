@@ -466,7 +466,10 @@ async fn test_get_student_auth_does_not_consume_token() {
         .unwrap();
 
     assert_eq!(resp.status(), StatusCode::OK);
-    assert!(!resp.headers().contains_key("set-cookie"), "GET must never set a session cookie");
+    let no_cookie = !resp.headers().contains_key("set-cookie");
+    let body = resp.text().await.unwrap();
+    assert!(body.contains("student-auth.js"), "GET should serve static auth page");
+    assert!(no_cookie, "GET must never set a session cookie");
 
     let (consumed_at,): (Option<i64>,) = sqlx::query_as(
         "SELECT consumed_at FROM student_magic_links WHERE token_hash = $1",
@@ -712,6 +715,69 @@ async fn test_login_rate_limit_oversized_cf_connecting_ip_accepted() {
     assert_ne!(stored_ip, oversized_ip, "oversized header must not be stored as peer_ip");
     assert!(stored_ip.len() <= 45, "stored peer_ip must be ≤ 45 chars, got {} chars: {stored_ip}", stored_ip.len());
     app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_login_rate_limit_cf_connecting_ip_boundary_accepted() {
+    // A CF-Connecting-IP header exactly at the 45-char boundary must be used as-is.
+    let app = common::spawn_app_with(common::TestOpts {
+        trust_forwarded_for: true,
+        ..Default::default()
+    })
+    .await;
+    let boundary_ip = "1".repeat(45); // exactly at the cap — must be preserved
+    let email = "boundary45@test.com";
+    common::create_student_account(&app, email, "B45").await;
+
+    app.client
+        .post(app.url("/student/login"))
+        .header("CF-Connecting-IP", &boundary_ip)
+        .form(&[("email", email)])
+        .send()
+        .await
+        .unwrap();
+
+    let (stored_ip,): (String,) = sqlx::query_as(
+        "SELECT peer_ip FROM student_login_attempts WHERE email = $1 ORDER BY id DESC LIMIT 1",
+    )
+    .bind(email)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+
+    assert_eq!(stored_ip, boundary_ip, "exactly-45-char IP must be stored as-is");
+}
+
+#[tokio::test]
+async fn test_login_rate_limit_cf_connecting_ip_one_over_falls_back() {
+    // A CF-Connecting-IP header one char over the 45-char cap must fall back to socket IP.
+    let app = common::spawn_app_with(common::TestOpts {
+        trust_forwarded_for: true,
+        ..Default::default()
+    })
+    .await;
+    let over_boundary_ip = "1".repeat(46); // one over the cap — must fall back
+    let email = "boundary46@test.com";
+    common::create_student_account(&app, email, "B46").await;
+
+    app.client
+        .post(app.url("/student/login"))
+        .header("CF-Connecting-IP", &over_boundary_ip)
+        .form(&[("email", email)])
+        .send()
+        .await
+        .unwrap();
+
+    let (stored_ip,): (String,) = sqlx::query_as(
+        "SELECT peer_ip FROM student_login_attempts WHERE email = $1 ORDER BY id DESC LIMIT 1",
+    )
+    .bind(email)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+
+    assert_ne!(stored_ip, over_boundary_ip, "46-char IP must not be stored; should fall back to socket IP");
+    assert!(stored_ip.len() <= 45, "fallback peer_ip must be ≤ 45 chars");
 }
 
 // ---------------------------------------------------------------------------

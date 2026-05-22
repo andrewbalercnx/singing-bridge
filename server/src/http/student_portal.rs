@@ -7,7 +7,8 @@
 // Depends: axum, sqlx, auth::student, auth::student_login, auth::magic_link,
 //          auth::rate_limit, auth::mailer, blob, http::signup::html_escape_attr
 // Invariants: All responses include Cache-Control: no-store.
-//             GET /student/auth never consumes the token (email-client prefetch safe).
+//             GET /student/auth serves a static auth page regardless of query params;
+//             it does no DB work and never sets a session cookie (email-client prefetch safe).
 //             POST /student/auth atomically consumes and revokes prior sessions.
 //             POST /student/login response is identical for known and unknown email (no enumeration).
 //             GET /student/recordings/:id returns 404 (not redirect) when unauthenticated.

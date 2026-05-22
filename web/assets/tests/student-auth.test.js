@@ -83,11 +83,36 @@ test('student-auth with empty hash does not submit form', () => {
 
 test('student-auth clears token from history before submit', () => {
     const rawToken = 'tokenxyz';
-    const history = { calls: [], replaceState(...args) { this.calls.push(args); } };
-    const { form } = loadScript(`#token=${rawToken}`, history);
+    const eventLog = [];
+    const history = {
+        replaceState(...args) { eventLog.push({ event: 'replaceState', args }); },
+    };
+    const form = makeForm();
+    const inputEl = makeInput();
+    const status = makeStatus();
+    const origSubmit = form.submit.bind(form);
+    form.submit = function () { eventLog.push({ event: 'submit' }); origSubmit(); };
+
+    global.window = { location: { hash: `#token=${rawToken}` } };
+    global.location = { hash: `#token=${rawToken}` };
+    global.history = history;
+    global.document = {
+        getElementById(id) {
+            if (id === 'student-auth-form') return form;
+            if (id === 'student-auth-token') return inputEl;
+            if (id === 'status') return status;
+            return null;
+        },
+    };
+    const key = require.resolve('../student-auth.js');
+    delete require.cache[key];
+    require('../student-auth.js');
+
     assert.ok(form.submitted, 'form should be submitted');
-    assert.equal(history.calls.length, 1, 'history.replaceState should be called exactly once');
-    assert.equal(history.calls[0][2], '/student/auth', 'history should be replaced with /student/auth');
+    assert.equal(eventLog.length, 2, 'exactly replaceState + submit should be recorded');
+    assert.equal(eventLog[0].event, 'replaceState', 'replaceState must be called first');
+    assert.equal(eventLog[0].args[2], '/student/auth', 'history should be replaced with /student/auth');
+    assert.equal(eventLog[1].event, 'submit', 'form.submit must be called second');
 });
 
 test('student-auth sets input value not innerHTML', () => {

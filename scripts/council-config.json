@@ -9,7 +9,7 @@
     "__COMMENT__ Bootstrap Step 3 populates this list with project-specific knowledge files reviewers should consult."
   ],
   "council": {
-    "parallel_timeout_seconds": 300,
+    "parallel_timeout_seconds": 900,
     "consolidator_timeout_seconds": 300,
     "max_plan_rounds": 5,
     "max_code_rounds": 6,

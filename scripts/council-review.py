@@ -560,6 +560,7 @@ def call_claude_cli(
 
     `model` selects the Claude model alias (e.g. "sonnet", "opus", "haiku").
     """
+    debug_log = None  # not wired through call_model; no-ops _append_debug_log safely
     combined_prompt = f"{system}\n\n---\n\n{user_content}"
 
     # Write prompt to a temp file to avoid shell-quoting issues with long

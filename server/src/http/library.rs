@@ -704,19 +704,7 @@ async fn map_omr_fields(
         dt.map(|t| t.format(&time::format_description::well_known::Rfc3339).unwrap_or_default())
     };
     let queue_position: Option<i64> = if omr_state == "queued" {
-        let pos: Option<(Option<i64>,)> = sqlx::query_as(
-            "SELECT CASE WHEN a.omr_state = 'queued' THEN (
-                SELECT COUNT(*) FROM accompaniments AS q
-                 WHERE q.omr_state = 'queued'
-                   AND q.deleted_at IS NULL
-                   AND (q.omr_queued_at, q.id) <= (a.omr_queued_at, a.id)
-             ) ELSE NULL END
-               FROM accompaniments a WHERE id = $1",
-        )
-        .bind(asset_id)
-        .fetch_optional(db)
-        .await?;
-        pos.and_then(|(p,)| p)
+        queue_position(db, asset_id).await?
     } else {
         None
     };

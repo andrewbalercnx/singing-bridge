@@ -144,6 +144,7 @@ const MAIL_SUBJECT_MAGIC: &str = "Your singing-bridge sign-in link";
 const MAIL_SUBJECT_RECORDING: &str = "Your singing lesson recording";
 const MAIL_SUBJECT_TOKEN_DISABLED: &str = "Recording access link disabled";
 pub const MAIL_SUBJECT_STUDENT_INVITE: &str = "You've been invited to a singing lesson";
+pub const MAIL_SUBJECT_STUDENT_LOGIN: &str = "Sign in to your student portal";
 
 const MAIL_FROM: &str = "noreply@rcnx.io";
 const MAIL_FROM_NAME: &str = "singing-bridge";
@@ -290,7 +291,7 @@ impl Mailer for AcsMailer {
         let body = format!(
             "Hello,\n\nSign in to your student portal by opening this link:\n\n{url}\n\nThis link expires in 24 hours and can only be used once.\n"
         );
-        self.send(to, "Sign in to your student portal", &body).await
+        self.send(to, MAIL_SUBJECT_STUDENT_LOGIN, &body).await
     }
 }
 

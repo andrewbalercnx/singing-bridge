@@ -4,7 +4,7 @@
 //          delete confirmation, 503 banner, rasterise, expandAsset, loadAssets,
 //          MIDI recording (encodeVlq, serializeMidi, handleMidiMessage, initMidiRecording,
 //          stopMidiCapture).
-// Last updated: Sprint 27 (2026-05-21) -- show503Banner_omr_busy_swaps_message tests
+// Last updated: Sprint 33 (2026-05-22) -- XSS guard fix, renderOmrSlot state tests, polling start/stop tests (R1)
 
 'use strict';
 
@@ -530,14 +530,112 @@ test('runOmr_does_not_show_banner_on_422', async function () {
   delete globalThis.fetch;
 });
 
-// Guard: XSS — renderOmrSlot uses textContent, never innerHTML.
+// Guard: XSS — omr_error (free-text from sidecar) must never create a script element.
+// If innerHTML were used, '<script>alert(1)</script>' would call createElement('script').
+// With textContent it remains a literal string and no element is created.
 test('renderOmrSlot_uses_textContent_not_innerHTML', function () {
-  var el = lib.renderOmrSlot({ id: 1, omr_state: 'failed' });
-  // If innerHTML were used, <img> would be parsed into a child element.
-  // With textContent it remains literal string.
-  lib.updateOmrSlot(el, { omr_state: '<img src=x onerror=alert(1)>' });
-  var imgs = el.querySelectorAll('img');
-  assert.equal(imgs.length, 0, 'no img elements — textContent must be used (XSS guard)');
+  var createdTags = [];
+  var origCreate = globalThis.document.createElement;
+  globalThis.document.createElement = function(tag) {
+    createdTags.push(tag.toLowerCase());
+    return origCreate.call(this, tag);
+  };
+
+  var payload = '<script>alert(1)<\/script>';
+  var el = lib.renderOmrSlot({ id: 1, omr_state: 'failed', omr_error: payload });
+  lib.updateOmrSlot(el, { omr_state: 'failed', omr_error: payload });
+
+  globalThis.document.createElement = origCreate;
+  assert.ok(
+    createdTags.indexOf('script') === -1,
+    'no script element must be created when omr_error contains a script tag (XSS guard)'
+  );
+});
+
+// renderOmrSlot state coverage
+test('renderOmrSlot_running_state', function () {
+  var el = lib.renderOmrSlot({ id: 2, omr_state: 'running' });
+  assert.ok(el.className.indexOf('running') !== -1, 'class must include running modifier');
+  assert.ok(el.textContent.toLowerCase().indexOf('running') !== -1, 'text must mention running');
+});
+
+test('renderOmrSlot_done_state_is_empty', function () {
+  var el = lib.renderOmrSlot({ id: 3, omr_state: 'done' });
+  assert.equal(el.textContent, '', 'done state slot must be empty (no badge)');
+});
+
+test('renderOmrSlot_not_started_is_empty', function () {
+  var el = lib.renderOmrSlot({ id: 4, omr_state: 'not_started' });
+  assert.equal(el.textContent, '', 'not_started state slot must be empty');
+});
+
+// List polling start guard: setInterval must be called when a non-terminal asset is present.
+test('list_polling_starts_when_nonterminal', async function () {
+  var intervalCalled = false;
+  var origSetInterval = globalThis.setInterval;
+  globalThis.setInterval = function(fn, delay) {
+    intervalCalled = true;
+    return origSetInterval(fn, delay);
+  };
+
+  globalThis.fetch = fetchStub(200, [
+    { id: 1, title: 'T', omr_state: 'queued', has_pdf: true, has_midi: false, created_at: 0, variant_count: 0 },
+  ]);
+
+  var listEl = makeEl();
+  listEl.replaceChildren = function() {};
+
+  await new Promise(function(resolve) {
+    lib.loadAssets('/base', listEl, makeEl(), makeEl(), makeBannerEl());
+    setTimeout(resolve, 30);
+  });
+
+  assert.equal(intervalCalled, true, 'setInterval must be called when assets include a non-terminal OMR state');
+
+  lib.stopListPolling();
+  globalThis.setInterval = origSetInterval;
+  delete globalThis.fetch;
+});
+
+// List polling stop guard: clearInterval must be called once all assets reach terminal state.
+test('list_polling_stops_when_all_terminal', async function () {
+  var capturedCallback = null;
+  var clearCalledWith = null;
+  var fakeTimerId = 88888;
+
+  var origSetInterval = globalThis.setInterval;
+  var origClearInterval = globalThis.clearInterval;
+
+  globalThis.setInterval = function(fn) {
+    capturedCallback = fn;
+    return fakeTimerId;
+  };
+  globalThis.clearInterval = function(id) {
+    if (id === fakeTimerId) clearCalledWith = id;
+    origClearInterval(id);
+  };
+
+  // Fetch returns all-terminal (done) assets.
+  globalThis.fetch = fetchStub(200, [
+    { id: 5, omr_state: 'done', omr_error: null, queue_position: null },
+  ]);
+
+  var listEl = makeEl();
+  listEl.querySelector = function() { return null; };
+
+  lib.startListPolling('/base', listEl, makeEl(), makeEl(), makeBannerEl());
+
+  assert.ok(capturedCallback !== null, 'setInterval must have been called by startListPolling');
+
+  // Simulate one interval tick.
+  capturedCallback();
+  await new Promise(function(resolve) { setTimeout(resolve, 30); });
+
+  assert.equal(clearCalledWith, fakeTimerId, 'clearInterval must be called when all assets are in terminal state');
+
+  globalThis.setInterval = origSetInterval;
+  globalThis.clearInterval = origClearInterval;
+  delete globalThis.fetch;
 });
 
 // Guard: localStorage clearing — no sb-omr: keys written by new OMR flow.

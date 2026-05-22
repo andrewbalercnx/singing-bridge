@@ -3,7 +3,7 @@
 //          validation/consumption, dashboard, and authenticated recording access.
 // Role: Proves auth invariants, no-enumeration responses, session revocation,
 //       rate limiting, email-hash fallback, and recording access control.
-// Last updated: Sprint 32b (2026-05-22) -- initial implementation
+// Last updated: Sprint 33 (2026-05-22) -- fix broken hash assertion (R1); test helpers implemented
 
 mod common;
 
@@ -60,9 +60,10 @@ async fn test_login_token_hash_not_raw_in_db() {
 
     let expected = hash_token(&issued.raw_token);
     assert_eq!(stored_hash, expected, "stored hash should equal SHA-256(raw)");
-    assert!(
-        !issued.raw_token.as_bytes().windows(32).any(|_| true) || true,
-        "raw token must not equal the stored hash string",
+    assert_ne!(
+        issued.raw_token.as_bytes(),
+        stored_hash.as_slice(),
+        "raw token bytes must not equal stored hash bytes — raw token must not be stored directly"
     );
     app.shutdown().await;
 }

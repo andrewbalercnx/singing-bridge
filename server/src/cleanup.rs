@@ -1,14 +1,15 @@
 // File: server/src/cleanup.rs
-// Purpose: Background cleanup for soft-deleted recordings and stale gate attempts.
+// Purpose: Background cleanup for soft-deleted recordings and stale gate/login attempt rows.
 // Role: Periodically purges blobs whose grace period has elapsed; prunes old
-//       recording_gate_attempts rows; sets blob_key=NULL on successful delete.
+//       recording_gate_attempts, login_attempts, and student_login_attempts rows;
+//       sets blob_key=NULL on successful delete.
 // Exports: run_one_cleanup_cycle, cleanup_loop
 // Depends: sqlx, blob, tokio_util::sync::CancellationToken
 // Invariants: Uses time::OffsetDateTime::now_utc().unix_timestamp() for timestamps.
 //             blob_key set to NULL only after successful BlobStore::delete.
 //             Gate attempts pruned per gate_attempt_ttl_secs passed at call time.
 //             cleanup_loop exits cleanly on CancellationToken cancellation.
-// Last updated: Sprint 19 (2026-04-25) -- migrate SQLite → PostgreSQL; $N placeholders
+// Last updated: Sprint 33 (2026-05-22) -- add student_login_attempts pruning (R1 fix)
 
 use std::sync::Arc;
 
@@ -86,6 +87,15 @@ pub async fn run_one_cleanup_cycle(
         .await
     {
         tracing::warn!(error = %e, "cleanup: failed to prune login_attempts");
+    }
+
+    // Prune student login attempts older than 24 h.
+    if let Err(e) = sqlx::query("DELETE FROM student_login_attempts WHERE attempted_at < $1")
+        .bind(login_cutoff)
+        .execute(db)
+        .await
+    {
+        tracing::warn!(error = %e, "cleanup: failed to prune student_login_attempts");
     }
 
     // Soft-archive old session events.

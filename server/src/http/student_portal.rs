@@ -12,7 +12,7 @@
 //             POST /student/login response is identical for known and unknown email (no enumeration).
 //             GET /student/recordings/:id returns 404 (not redirect) when unauthenticated.
 //             Email-hash fallback uses hash_token(&lower(email)) — no pepper.
-// Last updated: Sprint 32b (2026-05-22) -- initial implementation
+// Last updated: Sprint 33 (2026-05-22) -- warn on rate-limit DB errors (R1 fix)
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -142,7 +142,8 @@ pub async fn post_student_login(
                 (StatusCode::TOO_MANY_REQUESTS, Html("too many requests")).into_response(),
             );
         }
-        Err(_) => {
+        Err(e) => {
+            tracing::warn!(error = %e, "post_student_login: rate-limit DB error; returning check-email");
             return html_no_store(CHECK_EMAIL_PAGE);
         }
         Ok(()) => {}

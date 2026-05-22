@@ -2,7 +2,7 @@
 // Purpose: Shared test harness — spawn_app, dev-mail reader, WS client, TestOpts config overrides.
 // Role: Keep integration-test bodies short and behaviour-focused. TestOpts allows per-test config
 //       overrides (e.g. accomp_upload_max_bytes) without spawning a full production config.
-// Last updated: Sprint 33 (2026-05-22) -- seed_omr_state, run_one_worker_tick helpers; omr_poll_interval_ms/omr_running_timeout_ms config overrides
+// Last updated: Sprint 33 (2026-05-22) -- seed_omr_state, run_one_worker_tick; latest_mail_by_kind, issue_login_token_for, insert_recording_* helpers (R1)
 
 #![allow(dead_code)]
 
@@ -598,21 +598,22 @@ impl TestApp {
     }
 
     /// Seed an accompaniment row's OMR state directly via SQL (bypasses HTTP for unit-test clarity).
-    /// `queued_at_offset_ms` shifts omr_queued_at relative to NOW() (negative = in the past).
+    /// `timestamp_offset_ms` shifts the relevant timestamp (omr_queued_at for `queued`,
+    /// omr_started_at for `running`) relative to NOW() (negative = in the past).
     pub async fn seed_omr_state(
         &self,
         asset_id: i64,
         state: &str,
-        queued_at_offset_ms: i64,
+        timestamp_offset_ms: i64,
     ) {
         let now = ::time::OffsetDateTime::now_utc();
-        let queued_at = now + ::time::Duration::milliseconds(queued_at_offset_ms);
+        let ts = now + ::time::Duration::milliseconds(timestamp_offset_ms);
         match state {
             "queued" => {
                 sqlx::query(
                     "UPDATE accompaniments SET omr_state = 'queued', omr_queued_at = $1, omr_error = NULL WHERE id = $2",
                 )
-                .bind(queued_at)
+                .bind(ts)
                 .bind(asset_id)
                 .execute(&self.state.db)
                 .await
@@ -622,7 +623,7 @@ impl TestApp {
                 sqlx::query(
                     "UPDATE accompaniments SET omr_state = 'running', omr_started_at = $1 WHERE id = $2",
                 )
-                .bind(now + ::time::Duration::milliseconds(queued_at_offset_ms))
+                .bind(ts)
                 .bind(asset_id)
                 .execute(&self.state.db)
                 .await
@@ -896,6 +897,98 @@ pub async fn issue_student_invite(app: &TestApp, teacher_id: i64, email: &str) -
         .await
         .expect("issue student invite");
     issued.raw_token
+}
+
+/// Read the DevMailer JSONL for `email` and return the most recent URL with `kind`.
+/// Returns `None` if no entry with the given kind exists.
+pub async fn latest_mail_by_kind(app: &TestApp, email: &str, kind: &str) -> Option<url::Url> {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(email.to_ascii_lowercase().as_bytes());
+    let name = hex::encode(h.finalize());
+    let path = app.mail_dir.path().join(format!("{name}.jsonl"));
+    for _ in 0..20 {
+        if path.exists() {
+            let text = tokio::fs::read_to_string(&path).await.unwrap_or_default();
+            #[derive(Deserialize)]
+            struct Entry { kind: String, url: String }
+            for line in text.trim().lines().rev() {
+                if let Ok(e) = serde_json::from_str::<Entry>(line) {
+                    if e.kind == kind {
+                        return url::Url::parse(&e.url).ok();
+                    }
+                }
+            }
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    None
+}
+
+/// Issue a student login token and return the raw token string.
+pub async fn issue_login_token_for(app: &TestApp, student_id: i64) -> String {
+    use singing_bridge_server::auth::student_login::issue_login_token;
+    let issued = issue_login_token(&app.state.db, StudentAccountId(student_id), 24 * 3600)
+        .await
+        .expect("issue_login_token_for");
+    issued.raw_token
+}
+
+/// Insert a recording row linked to a student account. Returns the recording id.
+pub async fn insert_recording_for_student(
+    app: &TestApp,
+    teacher_id: i64,
+    student_id: i64,
+    email: &str,
+) -> i64 {
+    use singing_bridge_server::auth::magic_link::hash_token;
+    let email_hash = hash_token(&email.to_lowercase());
+    let token_hash = hash_token(&format!("rec-token-{teacher_id}-{student_id}-{email}"));
+    let now = ::time::OffsetDateTime::now_utc().unix_timestamp();
+    let (id,): (i64,) = sqlx::query_as(
+        "INSERT INTO recordings
+             (teacher_id, student_email, student_email_hash, created_at, token_hash, student_account_id)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id",
+    )
+    .bind(teacher_id)
+    .bind(email)
+    .bind(&email_hash)
+    .bind(now)
+    .bind(&token_hash)
+    .bind(student_id)
+    .fetch_one(&app.state.db)
+    .await
+    .expect("insert_recording_for_student");
+    id
+}
+
+/// Insert a recording row with email hash only (no student_account_id). Returns the recording id.
+pub async fn insert_recording_email_hash_only(
+    app: &TestApp,
+    teacher_id: i64,
+    email: &str,
+) -> i64 {
+    use singing_bridge_server::auth::magic_link::hash_token;
+    let email_hash = hash_token(&email.to_lowercase());
+    let token_hash = hash_token(&format!("rec-hash-token-{teacher_id}-{email}"));
+    let now = ::time::OffsetDateTime::now_utc().unix_timestamp();
+    let (id,): (i64,) = sqlx::query_as(
+        "INSERT INTO recordings
+             (teacher_id, student_email, student_email_hash, created_at, token_hash)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id",
+    )
+    .bind(teacher_id)
+    .bind(email)
+    .bind(&email_hash)
+    .bind(now)
+    .bind(&token_hash)
+    .fetch_one(&app.state.db)
+    .await
+    .expect("insert_recording_email_hash_only");
+    id
 }
 
 /// Open a WS connection with a student session cookie.

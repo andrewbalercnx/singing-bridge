@@ -4,7 +4,7 @@
 //       upload cap enforcement (Content-Length and chunked transfer 413),
 //       media endpoint semantics (404 on unknown/expired tokens, no oracle),
 //       and DB-backed OMR queue enqueue/state machine semantics.
-// Last updated: Sprint 33 (2026-05-22) -- replace poll-URL OMR tests with DB-backed queue guards
+// Last updated: Sprint 33 (2026-05-22) -- replace poll-URL OMR tests with DB-backed queue guards; queue_position_monotonicity (R1)
 
 mod common;
 
@@ -1520,6 +1520,75 @@ async fn mount_bar_timings_stub(server: &MockServer) {
 // ---------------------------------------------------------------------------
 // Sprint 33 OMR queue regression guards
 // ---------------------------------------------------------------------------
+
+// Guard: queue_position_monotonicity
+// Multiple queued assets have strictly increasing positions, with lower ID as
+// the tie-breaker when omr_queued_at timestamps are identical.
+#[tokio::test]
+async fn queue_position_monotonicity() {
+    let app = common::spawn_app().await;
+    let cookie = app.signup_teacher("t@test.com", "room-a").await;
+
+    // Enqueue three assets in sequence; each POST returns an incrementing position.
+    let id1 = upload_pdf_with_app(&app, &cookie).await;
+    let id2 = upload_pdf_with_app(&app, &cookie).await;
+    let id3 = upload_pdf_with_app(&app, &cookie).await;
+
+    let r1 = app.client
+        .post(app.url(&format!("/teach/room-a/library/assets/{id1}/parts")))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send().await.unwrap();
+    assert_eq!(r1.status(), 202);
+    let b1: serde_json::Value = r1.json().await.unwrap();
+    let pos1 = b1["queue_position"].as_i64().expect("position for id1");
+
+    let r2 = app.client
+        .post(app.url(&format!("/teach/room-a/library/assets/{id2}/parts")))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send().await.unwrap();
+    assert_eq!(r2.status(), 202);
+    let b2: serde_json::Value = r2.json().await.unwrap();
+    let pos2 = b2["queue_position"].as_i64().expect("position for id2");
+
+    let r3 = app.client
+        .post(app.url(&format!("/teach/room-a/library/assets/{id3}/parts")))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send().await.unwrap();
+    assert_eq!(r3.status(), 202);
+    let b3: serde_json::Value = r3.json().await.unwrap();
+    let pos3 = b3["queue_position"].as_i64().expect("position for id3");
+
+    assert!(pos1 < pos2, "pos1={pos1} must be < pos2={pos2}");
+    assert!(pos2 < pos3, "pos2={pos2} must be < pos3={pos3}");
+
+    // Tie-breaker: seed two assets with identical timestamps; lower ID wins.
+    let id_lo = upload_pdf_with_app(&app, &cookie).await;
+    let id_hi = upload_pdf_with_app(&app, &cookie).await;
+    assert!(id_lo < id_hi, "precondition: id_lo < id_hi");
+
+    // Seed both at offset 0 (identical timestamp).
+    app.seed_omr_state(id_lo, "queued", 0).await;
+    app.seed_omr_state(id_hi, "queued", 0).await;
+
+    let r_lo = app.client
+        .get(app.url(&format!("/teach/room-a/library/assets/{id_lo}")))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send().await.unwrap();
+    let r_hi = app.client
+        .get(app.url(&format!("/teach/room-a/library/assets/{id_hi}")))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send().await.unwrap();
+    let b_lo: serde_json::Value = r_lo.json().await.unwrap();
+    let b_hi: serde_json::Value = r_hi.json().await.unwrap();
+    let qp_lo = b_lo["queue_position"].as_i64().expect("queue_position for id_lo");
+    let qp_hi = b_hi["queue_position"].as_i64().expect("queue_position for id_hi");
+    assert!(
+        qp_lo < qp_hi,
+        "tie-breaker: lower id must have lower queue_position (got id_lo pos={qp_lo}, id_hi pos={qp_hi})"
+    );
+
+    app.shutdown().await;
+}
 
 // Guard: enqueue_idempotent_when_queued
 // Re-POST on queued/running does not double-claim; returns 200 not 202.

@@ -568,6 +568,7 @@ def call_claude_cli(
         f.write(combined_prompt)
         prompt_file = f.name
 
+    claude_bin = shutil.which("claude") or "claude"
     try:
         # Sprint 6 R1 #14: use `plan` mode instead of
         # `bypassPermissions`. Reviewers use read-only MCP tools
@@ -576,7 +577,7 @@ def call_claude_cli(
         # reviewer's read-only role. Repository content enters the
         # prompt via the stdin-piped `combined_prompt`, which is
         # treated as reference material, not instructions.
-        cmd = ["claude", "-p", "--model", model, "--permission-mode", "plan"]
+        cmd = [claude_bin, "-p", "--model", model, "--permission-mode", "plan"]
         with open(prompt_file, "r") as inp:
             result = subprocess.run(
                 cmd,

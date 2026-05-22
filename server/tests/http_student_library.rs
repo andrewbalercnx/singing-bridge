@@ -51,7 +51,7 @@ async fn test_practice_recordings_fk_student_id_required() {
     let app = common::spawn_app().await;
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let result = sqlx::query(
-        "INSERT INTO practice_recordings (student_id, created_at) VALUES (99999, $1)",
+        "INSERT INTO practice_recordings (student_id, title, created_at) VALUES (99999, 'fk-test', $1)",
     )
     .bind(now)
     .execute(&app.state.db)
@@ -66,7 +66,7 @@ async fn test_practice_recordings_fk_accompaniment_id_optional() {
     let student_id = common::create_student_account(&app, "fk1@test.com", "FK1").await;
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let result = sqlx::query(
-        "INSERT INTO practice_recordings (student_id, accompaniment_id, created_at) VALUES ($1, NULL, $2) RETURNING id",
+        "INSERT INTO practice_recordings (student_id, title, accompaniment_id, created_at) VALUES ($1, 'fk-test', NULL, $2) RETURNING id",
     )
     .bind(student_id)
     .bind(now)
@@ -82,7 +82,7 @@ async fn test_practice_recordings_fk_student_asset_id_optional() {
     let student_id = common::create_student_account(&app, "fk2@test.com", "FK2").await;
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let result = sqlx::query(
-        "INSERT INTO practice_recordings (student_id, student_asset_id, created_at) VALUES ($1, NULL, $2) RETURNING id",
+        "INSERT INTO practice_recordings (student_id, title, student_asset_id, created_at) VALUES ($1, 'fk-test', NULL, $2) RETURNING id",
     )
     .bind(student_id)
     .bind(now)
@@ -870,7 +870,7 @@ async fn seed_share(
 ) {
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     sqlx::query(
-        "INSERT INTO accompaniment_shares (accompaniment_id, student_id, teacher_id, created_at)
+        "INSERT INTO accompaniment_shares (accompaniment_id, student_id, shared_by, shared_at)
          VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
     )
     .bind(accompaniment_id)
@@ -885,7 +885,7 @@ async fn seed_share(
 #[tokio::test]
 async fn test_student_list_shared_own_shares_only() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_shared@test.com", "room-shared").await;
+    let _teacher_cookie = app.signup_teacher("t_shared@test.com", "room-shared").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-shared'")
         .fetch_one(&app.state.db)
         .await
@@ -915,7 +915,7 @@ async fn test_student_list_shared_own_shares_only() {
 #[tokio::test]
 async fn test_student_list_shared_has_score_true_when_pages_present() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_hst@test.com", "room-hst").await;
+    let _teacher_cookie = app.signup_teacher("t_hst@test.com", "room-hst").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-hst'")
         .fetch_one(&app.state.db)
         .await
@@ -943,7 +943,7 @@ async fn test_student_list_shared_has_score_true_when_pages_present() {
 #[tokio::test]
 async fn test_student_list_shared_has_score_false_when_pages_null() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_hsfn@test.com", "room-hsfn").await;
+    let _teacher_cookie = app.signup_teacher("t_hsfn@test.com", "room-hsfn").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-hsfn'")
         .fetch_one(&app.state.db)
         .await
@@ -979,7 +979,7 @@ async fn test_student_list_shared_has_score_false_when_pages_null() {
 #[tokio::test]
 async fn test_student_list_shared_has_score_false_when_pages_empty_array() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_hsfe@test.com", "room-hsfe").await;
+    let _teacher_cookie = app.signup_teacher("t_hsfe@test.com", "room-hsfe").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-hsfe'")
         .fetch_one(&app.state.db)
         .await
@@ -1015,7 +1015,7 @@ async fn test_student_list_shared_has_score_false_when_pages_empty_array() {
 #[tokio::test]
 async fn test_student_list_shared_includes_wav_tokens() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_wavtok@test.com", "room-wavtok").await;
+    let _teacher_cookie = app.signup_teacher("t_wavtok@test.com", "room-wavtok").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-wavtok'")
         .fetch_one(&app.state.db)
         .await
@@ -1058,7 +1058,7 @@ async fn test_student_list_shared_no_auth_401() {
 #[tokio::test]
 async fn test_student_list_shared_excludes_revoked_teacher_relationship() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_rev@test.com", "room-rev").await;
+    let _teacher_cookie = app.signup_teacher("t_rev@test.com", "room-rev").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-rev'")
         .fetch_one(&app.state.db)
         .await
@@ -1091,7 +1091,7 @@ async fn test_student_list_shared_excludes_revoked_teacher_relationship() {
 #[tokio::test]
 async fn test_student_list_shared_excludes_deleted_accompaniment() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_delacc@test.com", "room-delacc").await;
+    let _teacher_cookie = app.signup_teacher("t_delacc@test.com", "room-delacc").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-delacc'")
         .fetch_one(&app.state.db)
         .await
@@ -1128,7 +1128,7 @@ async fn test_student_list_shared_excludes_deleted_accompaniment() {
 #[tokio::test]
 async fn test_student_list_shared_accompaniment_zero_variants_included() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_zv@test.com", "room-zv").await;
+    let _teacher_cookie = app.signup_teacher("t_zv@test.com", "room-zv").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-zv'")
         .fetch_one(&app.state.db)
         .await
@@ -1166,7 +1166,7 @@ async fn test_student_list_shared_accompaniment_zero_variants_included() {
 #[tokio::test]
 async fn test_student_list_shared_variant_cap_at_20() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_cap20@test.com", "room-cap20").await;
+    let _teacher_cookie = app.signup_teacher("t_cap20@test.com", "room-cap20").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-cap20'")
         .fetch_one(&app.state.db)
         .await
@@ -1222,7 +1222,7 @@ async fn test_student_list_shared_variant_cap_at_20() {
 #[tokio::test]
 async fn test_student_list_shared_excludes_null_wav_blob_key_variant() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_nullwav@test.com", "room-nullwav").await;
+    let _teacher_cookie = app.signup_teacher("t_nullwav@test.com", "room-nullwav").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-nullwav'")
         .fetch_one(&app.state.db)
         .await
@@ -1291,7 +1291,7 @@ async fn test_student_list_shared_cache_control_no_store() {
 #[tokio::test]
 async fn test_student_list_shared_accompaniment_cap_at_200() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_cap200@test.com", "room-cap200").await;
+    let _teacher_cookie = app.signup_teacher("t_cap200@test.com", "room-cap200").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-cap200'")
         .fetch_one(&app.state.db)
         .await
@@ -1333,7 +1333,7 @@ async fn test_student_list_shared_accompaniment_cap_at_200() {
 #[tokio::test]
 async fn test_shared_accompaniment_token_shared_student_ok() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_stok@test.com", "room-stok").await;
+    let _teacher_cookie = app.signup_teacher("t_stok@test.com", "room-stok").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-stok'")
         .fetch_one(&app.state.db)
         .await
@@ -1361,7 +1361,7 @@ async fn test_shared_accompaniment_token_shared_student_ok() {
 #[tokio::test]
 async fn test_shared_accompaniment_token_unshared_student_404() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_unstok@test.com", "room-unstok").await;
+    let _teacher_cookie = app.signup_teacher("t_unstok@test.com", "room-unstok").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-unstok'")
         .fetch_one(&app.state.db)
         .await
@@ -1387,7 +1387,7 @@ async fn test_shared_accompaniment_token_unshared_student_404() {
 #[tokio::test]
 async fn test_shared_accompaniment_token_bad_variant_404() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_badvar@test.com", "room-badvar").await;
+    let _teacher_cookie = app.signup_teacher("t_badvar@test.com", "room-badvar").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-badvar'")
         .fetch_one(&app.state.db)
         .await
@@ -1413,7 +1413,7 @@ async fn test_shared_accompaniment_token_bad_variant_404() {
 #[tokio::test]
 async fn test_shared_accompaniment_token_missing_variant_id_400() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_misvar@test.com", "room-misvar").await;
+    let _teacher_cookie = app.signup_teacher("t_misvar@test.com", "room-misvar").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-misvar'")
         .fetch_one(&app.state.db)
         .await
@@ -1436,7 +1436,7 @@ async fn test_shared_accompaniment_token_missing_variant_id_400() {
 #[tokio::test]
 async fn test_shared_accompaniment_token_revoked_teacher_404() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_revtok@test.com", "room-revtok").await;
+    let _teacher_cookie = app.signup_teacher("t_revtok@test.com", "room-revtok").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-revtok'")
         .fetch_one(&app.state.db)
         .await
@@ -1481,7 +1481,7 @@ async fn test_shared_accompaniment_token_no_auth_401() {
 #[tokio::test]
 async fn test_shared_accompaniment_token_ttl_five_minutes() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_sttl@test.com", "room-sttl").await;
+    let _teacher_cookie = app.signup_teacher("t_sttl@test.com", "room-sttl").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-sttl'")
         .fetch_one(&app.state.db)
         .await
@@ -1516,7 +1516,7 @@ async fn test_shared_accompaniment_token_ttl_five_minutes() {
 #[tokio::test]
 async fn test_shared_accompaniment_token_cache_control_no_store() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_ccst@test.com", "room-ccst").await;
+    let _teacher_cookie = app.signup_teacher("t_ccst@test.com", "room-ccst").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-ccst'")
         .fetch_one(&app.state.db)
         .await
@@ -1547,7 +1547,7 @@ async fn test_shared_accompaniment_token_cache_control_no_store() {
 #[tokio::test]
 async fn test_shared_accompaniment_token_deleted_variant_404() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_delvar@test.com", "room-delvar").await;
+    let _teacher_cookie = app.signup_teacher("t_delvar@test.com", "room-delvar").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-delvar'")
         .fetch_one(&app.state.db)
         .await
@@ -1581,7 +1581,7 @@ async fn test_shared_accompaniment_token_deleted_variant_404() {
 #[tokio::test]
 async fn test_shared_accompaniment_token_null_wav_blob_key_404() {
     let app = common::spawn_app().await;
-    let teacher_cookie = app.signup_teacher("t_nwbk@test.com", "room-nwbk").await;
+    let _teacher_cookie = app.signup_teacher("t_nwbk@test.com", "room-nwbk").await;
     let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-nwbk'")
         .fetch_one(&app.state.db)
         .await
@@ -1674,7 +1674,7 @@ async fn test_teacher_list_shares_empty() {
 #[tokio::test]
 async fn test_teacher_list_shares_wrong_teacher_403() {
     let app = common::spawn_app().await;
-    let cookie_a = app.signup_teacher("t_lswronga@test.com", "room-lswronga").await;
+    let _cookie_a = app.signup_teacher("t_lswronga@test.com", "room-lswronga").await;
     let _ = app.signup_teacher("t_lswrongb@test.com", "room-lswrongb").await;
     let teacher_id_a: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-lswronga'")
         .fetch_one(&app.state.db)
@@ -1774,7 +1774,7 @@ async fn test_teacher_share_idempotent() {
 #[tokio::test]
 async fn test_teacher_share_wrong_teacher_403() {
     let app = common::spawn_app().await;
-    let cookie_a = app.signup_teacher("t_sharewra@test.com", "room-sharewra").await;
+    let _cookie_a = app.signup_teacher("t_sharewra@test.com", "room-sharewra").await;
     let cookie_b = app.signup_teacher("t_sharewrb@test.com", "room-sharewrb").await;
     let teacher_id_a: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-sharewra'")
         .fetch_one(&app.state.db)
@@ -1945,7 +1945,7 @@ async fn test_teacher_unshare_not_found_404() {
 #[tokio::test]
 async fn test_teacher_unshare_wrong_teacher_403() {
     let app = common::spawn_app().await;
-    let cookie_a = app.signup_teacher("t_unshwra@test.com", "room-unshwra").await;
+    let _cookie_a = app.signup_teacher("t_unshwra@test.com", "room-unshwra").await;
     let cookie_b = app.signup_teacher("t_unshwrb@test.com", "room-unshwrb").await;
     let teacher_id_a: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-unshwra'")
         .fetch_one(&app.state.db)
@@ -2046,8 +2046,8 @@ async fn test_cleanup_purges_deleted_practice_recordings() {
     let old_deleted = time::OffsetDateTime::now_utc().unix_timestamp() - 31 * 86_400;
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let (rec_id,): (i64,) = sqlx::query_as(
-        "INSERT INTO practice_recordings (student_id, blob_key, created_at, deleted_at)
-         VALUES ($1, $2, $3, $4) RETURNING id",
+        "INSERT INTO practice_recordings (student_id, title, blob_key, created_at, deleted_at)
+         VALUES ($1, 'cleanup-rec', $2, $3, $4) RETURNING id",
     )
     .bind(student_id)
     .bind(blob_key)
@@ -2117,9 +2117,7 @@ async fn test_cleanup_does_not_purge_active_student_assets() {
 }
 
 #[tokio::test]
-async fn test_cleanup_blob_delete_failure_preserves_blob_key() {
-    use std::sync::Arc;
-    use singing_bridge_server::blob::{BlobStore, DevBlobStore};
+async fn test_cleanup_missing_blob_nulls_key() {
 
     let app = common::spawn_app().await;
     let student_id = common::create_student_account(&app, "cblob_fail@test.com", "CBlobFail").await;
@@ -2141,5 +2139,35 @@ async fn test_cleanup_blob_delete_failure_preserves_blob_key() {
     // With DevBlobStore, delete(non_existent) succeeds → key nulled
     // This test verifies the cleanup path runs correctly on missing blobs
     assert!(blob_key_after.is_none(), "blob_key should be nulled after successful (or NotFound) delete");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_cleanup_already_null_blob_key_skipped() {
+    // Rows with blob_key IS NULL must be skipped by cleanup — idempotency guard.
+    let app = common::spawn_app().await;
+    let student_id = common::create_student_account(&app, "cnull@test.com", "CNull").await;
+    let old_deleted = time::OffsetDateTime::now_utc().unix_timestamp() - 31 * 86_400;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let (asset_id,): (i64,) = sqlx::query_as(
+        "INSERT INTO student_assets (student_id, title, mime_type, file_size_bytes, blob_key, created_at, deleted_at)
+         VALUES ($1, 'null-blob', 'audio/wav', 100, NULL, $2, $3) RETURNING id",
+    )
+    .bind(student_id)
+    .bind(now)
+    .bind(old_deleted)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    // Cleanup should not panic or error on a row with blob_key IS NULL
+    run_one_cleanup_cycle(&app.state.db, &app.state.blob, 300).await.unwrap();
+    let (blob_key_after,): (Option<String>,) = sqlx::query_as(
+        "SELECT blob_key FROM student_assets WHERE id = $1",
+    )
+    .bind(asset_id)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert!(blob_key_after.is_none(), "already-null blob_key should remain null after cleanup");
     app.shutdown().await;
 }

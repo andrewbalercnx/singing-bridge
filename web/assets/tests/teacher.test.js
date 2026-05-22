@@ -2,7 +2,7 @@
 // Purpose: Regression guards for teacher.js bot-API contract — window._sbSend
 //          serialization, data-testid="admit-btn" presence, identity chips,
 //          invite form, and display name in session/recording modal.
-// Last updated: Sprint 32c (2026-05-22) -- add chip, invite form, remoteName tests
+// Last updated: Sprint 32C (2026-05-22) -- add chip, invite form, remoteName tests
 
 'use strict';
 

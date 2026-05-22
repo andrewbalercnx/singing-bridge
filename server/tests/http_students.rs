@@ -3,7 +3,7 @@
 //          POST /teach/:slug/students/:id/revoke routes.
 // Role: Proves active-student listing, session count aggregation, pending
 //       invitation filtering, revoke auth/isolation, and error paths.
-// Last updated: Sprint 32c (2026-05-22) -- initial implementation
+// Last updated: Sprint 32C (2026-05-22) -- initial implementation
 
 mod common;
 

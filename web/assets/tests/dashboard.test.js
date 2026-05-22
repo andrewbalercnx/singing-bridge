@@ -2,7 +2,7 @@
 // Purpose: Unit tests for dashboard.js: XSS safety, independent fetch-failure handling,
 //          room name display, Enter Room link, slug extraction, credentials header,
 //          students panel rendering, revoke, and double-submit guard.
-// Last updated: Sprint 32c (2026-05-22) -- add students panel tests
+// Last updated: Sprint 32C (2026-05-22) -- add students panel tests
 
 'use strict';
 

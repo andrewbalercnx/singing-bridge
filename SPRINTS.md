@@ -1091,7 +1091,7 @@ The plan must include a formal ADR amendment narrowing the stateless-student rul
 - 5th login attempt from same IP within one hour → 429
 - Other student's `recording_id` → 404
 
-**Status:** PENDING
+**Status:** SUPERSEDED — rolled into Sprint 32D (2026-05-22)
 
 ---
 
@@ -1142,6 +1142,51 @@ The plan must include a formal ADR amendment narrowing the stateless-student rul
 - Student self-registration without a teacher invitation (deliberate — accounts exist only via teacher invitation)
 - Password auth for students (magic-link only; lower friction, fewer secrets to store)
 - Push notifications to students when a teacher goes live
+
+**Status:** COMPLETE — 2026-05-22, code review APPROVED R6 (91% convergence, 55 findings)
+
+---
+
+## Sprint 32D: Student return auth + dashboard cleanup
+
+**Goal:** An invited student can return without a new invite (magic-link sign-in, personal dashboard with teacher relationships and recording library). Also: extract oversized functions from Sprint 32C Known Debt (renderStudents, get_teacher_students). Combines the full Sprint 32B scope with Sprint 32C function-length cleanup.
+
+### Deliverables
+
+**Student sign-in (from Sprint 32B)**
+
+- `GET /student` — unauthenticated: email sign-in form; authenticated: redirect to `/student/dashboard`
+- `POST /student/login` — if a `student_accounts` row exists: send 24-hour magic-link; if not: generic "We couldn't find an account — ask your teacher to send you an invitation" (no enumeration); rate-limited 5 per email / 10 per IP per hour
+- `GET /student/auth?token=<…>` — consumes login token, issues session cookie, redirects to `/student/dashboard`
+
+**Student dashboard (`GET /student/dashboard`) (from Sprint 32B)**
+
+- Lists all active teacher relationships: each as a "Join [Teacher name]'s room" button linking to `/teach/<slug>`
+- Lists all recordings the student can access: `recordings.student_account_id = current_student_id` OR `student_email_hash = sha256(lower(student.email))`; sorted newest-first; grouped by teacher
+- Per-recording: date, teacher name, duration, "Play recording" button
+- Revoked-teacher recordings remain visible
+
+**Authenticated recording route (from Sprint 32B)**
+
+- `GET /student/recordings/:recording_id` — validates session cookie; checks `student_id` ownership OR email-hash fallback; streams from blob storage
+- Existing `/recording/<token>` email-gate route retained unchanged
+- `recordings.student_id` written at session end when an authenticated student was in session
+
+**Sprint 32C cleanup debt**
+
+- Extract student-row rendering from `renderStudents` (82 lines → ≤ 60 lines) — F53
+- Extract pending-invitations query from `get_teacher_students` (69 lines → ≤ 60 lines) — F54
+
+### Exit criteria
+
+- Student invited via 32A visits `/student`, enters email, receives login link, lands on dashboard; "Join [Teacher]'s room" button present
+- Session ends with a recording; recording appears on student dashboard; student streams it with no email gate
+- Second teacher (also invited via 32A) appears grouped separately on the dashboard
+- Revoked student: "Join" button gone for that teacher; past recordings still visible
+- Unknown email → generic "ask your teacher" message
+- 5th login attempt from same IP within one hour → 429
+- Other student's `recording_id` → 404
+- `renderStudents` and `get_teacher_students` each ≤ 60 lines
 
 **Status:** PENDING
 

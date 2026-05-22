@@ -104,7 +104,7 @@ EXCLUDED_FILE_PATTERNS = (
 # Field regexes allow any non-alphanumeric prefix so the header can sit inside
 # Python docstrings, JSDoc blocks, shell/YAML comment blocks, etc.
 LAST_UPDATED_RE = re.compile(
-    r"Last updated:\s*Sprint\s+(?P<sprint>\d+[a-z]?)\s*"
+    r"Last updated:\s*Sprint\s+(?P<sprint>\d+[a-zA-Z]?)\s*"
     r"\((?P<date>\d{4}-\d{2}-\d{2})\)\s*"
     r"(?:---|\u2014|--)\s*(?P<message>.+)"
 )
@@ -215,7 +215,7 @@ def check_sprint_staleness(path: Path, current_sprint: str) -> HeaderIssue | Non
     match = LAST_UPDATED_RE.search(head)
     if not match:
         return None  # already reported as missing-field
-    if match.group("sprint") != current_sprint:
+    if match.group("sprint").lower() != current_sprint.lower():
         return HeaderIssue(
             path,
             "stale-sprint",

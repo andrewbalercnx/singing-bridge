@@ -3,7 +3,7 @@
 //          textContent only (no innerHTML — XSS prevention). Sprint 8:
 //          replaced wireControls with sbSessionUI.mount into #session-root.
 //          Sprint 32C: lobby identity chips, invite form, lastStudentDisplayName.
-// Last updated: Sprint 32c (2026-05-22) -- lobby chips, invite form, display name in session/recording
+// Last updated: Sprint 32C (2026-05-22) -- lobby chips, invite form, display name in session/recording
 
 'use strict';
 

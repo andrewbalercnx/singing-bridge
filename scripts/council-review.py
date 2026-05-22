@@ -19,7 +19,7 @@ Exports:
   - find_untracked_source_files, preflight_code_review,
     PreflightResult -- Sprint 2 pre-flight check surface
 
-Last updated: Sprint 33 (2026-05-22) -- TDD tests review type: red-phase gate, test runner, Red Phase Report in source_files selection to ensure compressed rendering activates before 15-file cap
+Last updated: Sprint 32C (2026-05-22) -- large-diff gate aborts code review when diff exceeds 25 files; --large-diff flag bypasses with metrics record
 
 Council of Experts review system for pair programming workflow.
 

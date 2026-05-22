@@ -142,53 +142,60 @@ test('teacher.js sets data-testid="admit-btn" on the admit button', () => {
   );
 });
 
-// Sprint 32C: identity chip helpers present in source.
-test('renderIdentityChip present in source', () => {
-  assert.ok(TEACHER_SRC.includes('renderIdentityChip'), 'teacher.js must define renderIdentityChip');
+// ---------------------------------------------------------------------------
+// Sprint 32C: behavioral DOM tests for renderIdentityChip and renderInviteForm
+// ---------------------------------------------------------------------------
+
+// Load helpers once for the chip/form behavioral tests (default fetch, no custom mock needed).
+const { renderIdentityChip: _chip, renderInviteForm: _inviteForm } = loadTeacher();
+
+// Sprint 32C: known student — sb-chip--known class and display name in textContent.
+test('renderIdentityChip: known student gets sb-chip--known class with display name', () => {
+  const chip = _chip({ display_name: 'Alice', prior_session_count: 0 });
+  assert.ok(chip.className.includes('sb-chip--known'), 'chip must have sb-chip--known class');
+  assert.ok(chip.textContent.includes('Alice'), 'chip textContent must include display name');
 });
 
-test('renderInviteForm present in source', () => {
-  assert.ok(TEACHER_SRC.includes('renderInviteForm'), 'teacher.js must define renderInviteForm');
+// Sprint 32C: unknown student — sb-chip--guest class.
+test('renderIdentityChip: unknown student gets sb-chip--guest class', () => {
+  const chip = _chip({ display_name: null, prior_session_count: 0 });
+  assert.ok(chip.className.includes('sb-chip--guest'), 'chip must have sb-chip--guest class');
 });
 
-// Sprint 32C: known chip rendered when display_name set.
-test('known chip rendered when display_name set', () => {
-  assert.ok(
-    TEACHER_SRC.includes('sb-chip--known'),
-    'teacher.js must use sb-chip--known class for known students'
-  );
+// Sprint 32C: prior_session_count = 0 → no session text in chip label.
+test('renderIdentityChip: prior_session_count = 0 → no session text', () => {
+  const chip = _chip({ display_name: 'Bob', prior_session_count: 0 });
+  assert.ok(!chip.textContent.includes('session'), 'session text must be absent when count is 0');
 });
 
-// Sprint 32C: prior_session_count = 0 → no sessions badge (badge only if count > 0).
-test('prior_session_count = 0 means no session badge', () => {
-  assert.ok(
-    TEACHER_SRC.includes('prior_session_count > 0'),
-    'teacher.js must only render session badge when prior_session_count > 0'
-  );
-});
-
-// Sprint 32C: prior_session_count = 3 → badge text includes session count.
-test('prior_session_count > 0 produces session badge label', () => {
-  assert.ok(
-    TEACHER_SRC.includes("entry.prior_session_count + ' session'"),
-    'teacher.js must append session count to chip label'
-  );
+// Sprint 32C: prior_session_count = 3 → chip label includes count.
+test('renderIdentityChip: prior_session_count = 3 → chip includes session count', () => {
+  const chip = _chip({ display_name: 'Carol', prior_session_count: 3 });
+  assert.ok(chip.textContent.includes('3 session'), 'chip label must include session count');
 });
 
 // Sprint 32C: invite form absent when student_account_id set.
-test('invite form absent when student_account_id set', () => {
-  assert.ok(
-    TEACHER_SRC.includes('if (entry.student_account_id) return null'),
-    'renderInviteForm must return null when student_account_id is set'
-  );
+test('renderInviteForm: returns null when student_account_id is set', () => {
+  const form = _inviteForm({ email: 'test@test.com', student_account_id: 'abc123' }, 'testroom');
+  assert.equal(form, null, 'form must be null when student_account_id is set');
 });
 
-// Sprint 32C: invite form submit disables button.
-test('invite form submit disables button', () => {
-  assert.ok(
-    TEACHER_SRC.includes('submitBtn.disabled = true'),
-    'invite form submit must disable button on click'
-  );
+// Sprint 32C: invite form renders and disables submit button on submit.
+test('renderInviteForm: renders form and disables submit on submit', () => {
+  const form = _inviteForm({ email: 'test@test.com', student_account_id: null }, 'testroom');
+  assert.ok(form, 'form must be returned when student_account_id is null');
+  function findBtn(node) {
+    if (!node || typeof node !== 'object') return null;
+    if (node.tag === 'button') return node;
+    for (const c of (node.children || [])) { const f = findBtn(c); if (f) return f; }
+    return null;
+  }
+  const btn = findBtn(form);
+  assert.ok(btn, 'form must contain a submit button');
+  assert.equal(btn.disabled, false, 'button starts enabled');
+  global.fetch = () => new Promise(() => {}); // pending fetch — never resolves
+  form._trigger('submit', { preventDefault() {} });
+  assert.equal(btn.disabled, true, 'button must be disabled after submit');
 });
 
 // Sprint 32C: invite form error path — behavioral test: button re-enables, error shown.

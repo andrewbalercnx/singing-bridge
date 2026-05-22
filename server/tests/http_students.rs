@@ -45,6 +45,8 @@ async fn get_students_returns_active_student_with_session_count() {
     assert_eq!(students[0]["display_name"], "Alice Chen");
     assert_eq!(students[0]["session_count"], 3);
     assert_eq!(students[0]["status"], "active");
+    // last_session_at must be Some — the most recent session ended at now-50.
+    assert!(students[0]["last_session_at"].as_i64().is_some(), "last_session_at must be present when sessions exist");
     app.shutdown().await;
 }
 
@@ -339,5 +341,38 @@ async fn revoke_student_unauthenticated() {
         .unwrap();
 
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn get_students_open_session_excluded_from_count() {
+    let app = common::spawn_app().await;
+    let cookie = app.register_teacher("oe@test.com", "room-oe", "p4ssword1").await;
+    let teacher_id: (i64,) = sqlx::query_as("SELECT id FROM teachers WHERE slug = 'room-oe'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let student_id = common::create_student_account(&app, "oe_s@test.com", "Open Session Student").await;
+    common::create_teacher_student_relationship(&app, teacher_id.0, student_id).await;
+
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    // One completed session (ended_at set).
+    app.make_session_event(teacher_id.0, "oe_s@test.com", now - 300, Some(now - 200)).await;
+    // One open session (ended_at IS NULL — still in progress).
+    app.make_session_event(teacher_id.0, "oe_s@test.com", now - 100, None).await;
+
+    let resp = app
+        .client
+        .get(app.url("/teach/room-oe/students"))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    let students = body["students"].as_array().unwrap();
+    assert_eq!(students.len(), 1);
+    assert_eq!(students[0]["session_count"], 1, "open session must not be counted in session_count");
     app.shutdown().await;
 }

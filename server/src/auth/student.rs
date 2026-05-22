@@ -11,8 +11,9 @@
 // Invariants: raw session cookie never persisted; student_sessions.cookie_hash = SHA-256(raw).
 //             resolve_student_from_cookie always returns None on any error (no disclosure).
 //             active_teacher_student checks teacher_students.status = 'active'.
-//             prior_session_count returns Ok(0) stub in Sprint 32A.
-// Last updated: Sprint 32a (2026-05-21) -- initial implementation
+//             prior_session_count joins session_events → students → student_accounts;
+//               both se.teacher_id=$1 and s.teacher_id=$1 required to prevent cross-contamination.
+// Last updated: Sprint 32c (2026-05-22) -- implement prior_session_count real query
 
 use axum::http::HeaderMap;
 use sqlx::PgPool;
@@ -125,11 +126,27 @@ pub async fn active_teacher_student(
     Ok(exists)
 }
 
-/// Returns Ok(0) in Sprint 32A — stub. Sprint 32B adds session_log.student_account_id.
+/// Count completed sessions between this teacher and student account.
+/// Joins session_events → students (per-teacher email record) → student_accounts.
+/// Both teacher_id guards required: se.teacher_id scopes events to this teacher;
+/// s.teacher_id prevents cross-contamination from malformed students rows.
 pub async fn prior_session_count(
-    _pool: &PgPool,
-    _teacher_id: TeacherId,
-    _student_id: StudentAccountId,
+    pool: &PgPool,
+    teacher_id: TeacherId,
+    student_id: StudentAccountId,
 ) -> Result<u32> {
-    Ok(0)
+    let (count,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*)
+         FROM session_events se
+         JOIN students s ON s.id = se.student_id
+                         AND s.teacher_id = $1
+         WHERE se.teacher_id = $1
+           AND s.email = (SELECT email FROM student_accounts WHERE id = $2)
+           AND se.ended_at IS NOT NULL",
+    )
+    .bind(teacher_id)
+    .bind(student_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(count as u32)
 }

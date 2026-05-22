@@ -1,12 +1,15 @@
 // File: web/assets/dashboard.js
-// Purpose: Teacher dashboard — fetch and render recordings and library summary;
+// Purpose: Teacher dashboard — fetch and render recordings, library summary, and students panel;
 //          wire room-name display and "Enter Room" button.
 // Role: Standalone IIFE; no session-ui.js or WebRTC dependencies.
-// Exports: (none — side-effects only)
-// Depends: DOM (fetch, textContent), /api/recordings, /teach/:slug/library/assets
+// Exports: renderStudents, renderStudentsError (CommonJS guard for tests)
+// Depends: DOM (fetch, textContent), /api/recordings, /teach/:slug/library/assets,
+//          /teach/:slug/students
 // Invariants: all server-supplied strings rendered via .textContent only (no innerHTML);
-//             recording and library fetches are independent — one failure does not suppress the other.
-// Last updated: Sprint 17 (2026-04-23) -- initial
+//             recording, library, and students fetches are independent — one failure does not suppress the others.
+//             active list capped at 10 with +N more indicator; pending invitations capped at 20.
+//             revoke button disabled on first click (double-submit prevention).
+// Last updated: Sprint 32c (2026-05-22) -- add Students panel
 
 (function () {
   'use strict';
@@ -154,5 +157,113 @@
       })
       .then(renderLibrary)
       .catch(renderLibraryError);
+  }
+
+  // ---- Students panel ----
+
+  var studentsList = document.getElementById('students-list');
+
+  function renderStudents(data) {
+    if (!studentsList) return;
+    studentsList.replaceChildren();
+    var students = (data && data.students) || [];
+    var pending = (data && data.pending_invitations) || [];
+    if (students.length === 0 && pending.length === 0) {
+      var empty = document.createElement('p');
+      empty.className = 'sb-dashboard-loading';
+      empty.textContent = 'No students yet.';
+      studentsList.appendChild(empty);
+      return;
+    }
+    if (students.length > 0) {
+      var activeHeader = document.createElement('h3');
+      activeHeader.textContent = 'Active students';
+      studentsList.appendChild(activeHeader);
+      var ul = document.createElement('ul');
+      ul.className = 'sb-list';
+      var cap = 10;
+      students.slice(0, cap).forEach(function (s) {
+        var li = document.createElement('li');
+        li.className = 'sb-list__item';
+        var name = document.createElement('span');
+        name.className = 'sb-list__title';
+        name.textContent = s.display_name || s.email;
+        var meta = document.createElement('span');
+        meta.className = 'sb-list__meta';
+        meta.textContent = s.session_count === 1 ? '1 session' : s.session_count + ' sessions';
+        var spacer = document.createElement('span');
+        spacer.className = 'sb-list__spacer';
+        var revokeBtn = document.createElement('button');
+        revokeBtn.type = 'button';
+        revokeBtn.className = 'sb-btn sb-btn--sm sb-btn--ghost';
+        revokeBtn.textContent = 'Revoke';
+        var revokeStatus = document.createElement('span');
+        revokeStatus.className = 'sb-list__meta';
+        revokeStatus.hidden = true;
+        revokeBtn.addEventListener('click', function () {
+          revokeBtn.disabled = true;
+          fetch('/teach/' + slug + '/students/' + s.student_id + '/revoke', {
+            method: 'POST',
+            credentials: 'include',
+          }).then(function (r) {
+            if (!r.ok) throw new Error('revoke failed');
+            if (li.parentNode) li.parentNode.removeChild(li);
+          }).catch(function () {
+            revokeBtn.disabled = false;
+            revokeStatus.textContent = 'Could not revoke';
+            revokeStatus.hidden = false;
+          });
+        });
+        li.append(name, meta, spacer, revokeBtn, revokeStatus);
+        ul.appendChild(li);
+      });
+      studentsList.appendChild(ul);
+      if (students.length > cap) {
+        var more = document.createElement('p');
+        more.className = 'sb-dashboard-loading';
+        more.textContent = '+' + (students.length - cap) + ' more';
+        studentsList.appendChild(more);
+      }
+    }
+    if (pending.length > 0) {
+      var pendingHeader = document.createElement('h3');
+      pendingHeader.textContent = 'Pending invitations';
+      studentsList.appendChild(pendingHeader);
+      var pul = document.createElement('ul');
+      pul.className = 'sb-list';
+      pending.slice(0, 20).forEach(function (inv) {
+        var li = document.createElement('li');
+        li.className = 'sb-list__item';
+        var email = document.createElement('span');
+        email.className = 'sb-list__title';
+        email.textContent = inv.invited_email;
+        li.appendChild(email);
+        pul.appendChild(li);
+      });
+      studentsList.appendChild(pul);
+    }
+  }
+
+  function renderStudentsError() {
+    if (!studentsList) return;
+    var p = document.createElement('p');
+    p.className = 'sb-dashboard-loading';
+    p.textContent = 'Could not load students.';
+    studentsList.replaceChildren(p);
+  }
+
+  if (slug) {
+    fetch('/teach/' + slug + '/students', { credentials: 'include' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('students ' + r.status);
+        return r.json();
+      })
+      .then(renderStudents)
+      .catch(renderStudentsError);
+  }
+
+  // Expose for tests under CommonJS guard (module.exports is set outside IIFE).
+  if (typeof module !== 'undefined') {
+    module.exports = { renderStudents: renderStudents, renderStudentsError: renderStudentsError };
   }
 }());

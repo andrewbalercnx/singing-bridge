@@ -1061,7 +1061,7 @@ The plan must include a formal ADR amendment narrowing the stateless-student rul
 **Student dashboard (`GET /student/dashboard`)**
 
 - Lists all active teacher relationships: each as a "Join [Teacher name]'s room" button linking to `/teach/<slug>` (cookie carries authentication, no URL parameter needed)
-- Lists all recordings the student can access: `recordings.student_id = current_student_id` OR `student_email_hash = sha256(lower(student.email) || pepper)` (covers recordings made before the account existed); sorted newest-first; grouped by teacher when multiple relationships exist
+- Lists all recordings the student can access: `recordings.student_account_id = current_student_id` OR `student_email_hash = sha256(lower(student.email))` (covers recordings made before the account existed); sorted newest-first; grouped by teacher when multiple relationships exist
 - Per-recording: date, teacher name, duration, "Play recording" button
 - Revoked-teacher recordings remain visible — the recording is the student's; only live-room access is revoked
 
@@ -1142,5 +1142,47 @@ The plan must include a formal ADR amendment narrowing the stateless-student rul
 - Student self-registration without a teacher invitation (deliberate — accounts exist only via teacher invitation)
 - Password auth for students (magic-link only; lower friction, fewer secrets to store)
 - Push notifications to students when a teacher goes live
+
+**Status:** PENDING
+
+---
+
+## Sprint 33: DB-backed OMR job queue
+
+**Goal:** Replace the in-memory `DashMap<Uuid, OmrJob>` with a persistent `omr_state` column on the `accompaniments` table and a single per-replica worker draining the queue via `SELECT … FOR UPDATE SKIP LOCKED`, so that OMR jobs survive server restarts and — when the sidecar is at capacity — excess requests queue gracefully rather than returning 503 errors.
+
+### Background
+
+Two problems are fixed together because they share the same root: job state lives only in RAM.
+
+1. **Durability.** A server restart or deploy while Audiveris is running silently loses the in-memory job entry; the asset row never gains a `musicxml_blob_key` and the client gets a confusing 404.
+2. **Graceful concurrency.** The Sprint 27 sidecar semaphore (`SIDECAR_OMR_CONCURRENCY`) prevents overloading Audiveris but currently surfaces as a `503 OMR_BUSY` error that the teacher must dismiss and retry manually. With a DB queue, a teacher who requests OMR while the sidecar is fully loaded simply waits — their row shows `Queued (#2)` and advances automatically when the running job finishes. The sidecar's capacity limit becomes a throughput constraint, not an error condition.
+
+### Deliverables
+
+- Schema migration adding `omr_state` (`not_started` | `queued` | `running` | `done` | `failed`), `omr_queued_at`, `omr_started_at`, `omr_finished_at`, `omr_error`, and a partial index for O(log N) worker claims. Backfill: rows with `musicxml_blob_key` → `done`, others → `not_started`.
+- `server/src/omr_worker.rs` — worker task that atomically claims one `queued` row at a time via `UPDATE … WHERE id = (SELECT … FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id`; multi-replica safe; no external coordinator.
+- Reaper in the same worker loop: marks `running` rows older than `OMR_RUNNING_TIMEOUT_SECS` (default 1800 s) as `failed`.
+- `POST /teach/:slug/library/assets/:id/parts` — enqueue: sets `omr_state = 'queued'`; idempotent when already `queued` or `running`; returns 202 + `{omr_state, queue_position}`.
+- `GET /teach/:slug/library/assets/:id` — gains `omr_state`, `omr_error`, and computed `queue_position`.
+- Remove `GET .../parts/:job_id` poll route; worker owns the sidecar call, not the request handler.
+- Client (`library.js`): single 3 s global poll loop replacing per-job `setInterval`; renders `Run OMR` / `Queued (#n)` / `Running…` / `View Score` / `Failed — Retry` from `omr_state`; clears stale `sb-omr:*` localStorage keys on init.
+- `/healthz` reports `omr_worker: ok` (worker liveness via `JoinHandle`).
+- Sidecar `SIDECAR_OMR_CONCURRENCY` semaphore from Sprint 27 remains as a last-line guardrail.
+
+### Exit criteria
+
+- Server restart mid-OMR: row survives; new worker resumes (or reaper surfaces it as Retry if `omr_started_at` is stale).
+- Two teachers hit Run OMR within the same minute: row A shows `Running…`, row B shows `Queued (#2)`; row B automatically flips to `Running…` when A finishes — no manual retry required.
+- `running` row older than `OMR_RUNNING_TIMEOUT_SECS` is automatically marked `failed`; teacher sees Retry button.
+- Existing assets with `musicxml_blob_key` show `View Score` post-migration.
+- `/healthz` includes `omr_worker: ok`.
+
+### Out of scope
+
+- Re-run OMR on a `done` row (teacher re-uploads PDF instead).
+- Cancellation of `running` jobs.
+- Push-based updates (SSE/WebSocket) — 3 s poll adequate at current scale.
+- Batch enqueue.
 
 **Status:** PENDING

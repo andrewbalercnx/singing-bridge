@@ -2,7 +2,8 @@
 // Purpose: Teacher UI wiring. Student-supplied strings rendered via
 //          textContent only (no innerHTML — XSS prevention). Sprint 8:
 //          replaced wireControls with sbSessionUI.mount into #session-root.
-// Last updated: Sprint 30 (2026-05-15) -- full-viewport session, record in icon bar, allSettled track fetch
+//          Sprint 32C: lobby identity chips, invite form, lastStudentDisplayName.
+// Last updated: Sprint 32c (2026-05-22) -- lobby chips, invite form, display name in session/recording
 
 'use strict';
 
@@ -54,6 +55,7 @@
   const sendEmailEl = document.getElementById('send-recording-email');
   const sendStatus = document.getElementById('send-recording-status');
   const sendDismiss = document.getElementById('send-recording-dismiss');
+  const sendRecordingName = document.getElementById('send-recording-name');
 
   // Self-check: show once per session before first student interaction.
   // Always call show — pass null if capture fails so overlay degrades gracefully.
@@ -69,6 +71,7 @@
   let recorderHandle = null;
   let recordStartTime = null;
   let lastStudentEmail = '';
+  let lastStudentDisplayName = null;
   let lastStudentHeadphones = false;
   let localAudioTrack = null;
 
@@ -177,6 +180,7 @@
         sendEmailEl.value = lastStudentEmail;
         sendForm.dataset.recordingId = result.id;
         if (sendStatus) sendStatus.hidden = true;
+        if (sendRecordingName) sendRecordingName.textContent = lastStudentDisplayName || lastStudentEmail;
         sendModal.showModal();
       }
     }).catch(err => {
@@ -193,10 +197,65 @@
     rejectAndBlock(id) { if (sessionHandle) sessionHandle.rejectAndBlock(id, 600); },
   };
 
+  function renderIdentityChip(entry) {
+    const chip = document.createElement('span');
+    if (entry.display_name) {
+      chip.className = 'sb-chip sb-chip--known';
+      let label = entry.display_name;
+      if (entry.prior_session_count > 0) {
+        label += ' — ' + entry.prior_session_count + ' session' + (entry.prior_session_count === 1 ? '' : 's');
+      }
+      chip.textContent = label;
+    } else {
+      chip.className = 'sb-chip sb-chip--guest';
+      chip.textContent = 'Guest';
+    }
+    return chip;
+  }
+
+  function renderInviteForm(entry, inviteSlug) {
+    if (entry.student_account_id) return null;
+    const form = document.createElement('form');
+    form.className = 'lobby-invite-form';
+    const emailInput = document.createElement('input');
+    emailInput.type = 'email';
+    emailInput.name = 'email';
+    emailInput.value = entry.email;
+    emailInput.required = true;
+    const submitBtn = document.createElement('button');
+    submitBtn.type = 'submit';
+    submitBtn.textContent = 'Invite';
+    const statusSpan = document.createElement('span');
+    statusSpan.className = 'lobby-invite-status';
+    statusSpan.hidden = true;
+    form.append(emailInput, submitBtn, statusSpan);
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      submitBtn.disabled = true;
+      const body = new URLSearchParams({ email: emailInput.value });
+      fetch('/teach/' + inviteSlug + '/students/invite', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+      }).then(function (r) {
+        if (!r.ok) throw new Error('invite failed');
+        statusSpan.textContent = 'Invitation sent ✓';
+        statusSpan.hidden = false;
+      }).catch(function () {
+        statusSpan.textContent = 'Could not send invitation';
+        statusSpan.hidden = false;
+        submitBtn.disabled = false;
+      });
+    });
+    return form;
+  }
+
   function renderEntry(entry) {
     const li = document.createElement('li');
     const meta = document.createElement('span');
     meta.textContent = `${entry.email} · ${entry.browser} · ${entry.device_class}`;
+    const chip = renderIdentityChip(entry);
     const badge = document.createElement('span');
     badge.className = `tier-badge ${entry.tier || 'degraded'}`;
     badge.textContent = entry.tier || 'degraded';
@@ -209,7 +268,6 @@
     overrideBtn.type = 'button';
     overrideBtn.className = 'sb-btn sb-btn--sm';
     if (profile === 'ios_forced') {
-      // iOS AEC is OS-enforced — the profile cannot be meaningfully overridden.
       overrideBtn.hidden = true;
     } else {
       overrideBtn.textContent = profile === 'headphones' ? 'Mark: Speakers' : 'Mark: Headphones';
@@ -218,7 +276,8 @@
         if (sessionHandle) sessionHandle.sendSetAcousticProfile(entry.id, newProfile);
       });
     }
-    li.append(meta, document.createTextNode(' '), badge, document.createTextNode(' '), profileChip, document.createTextNode(' '), overrideBtn);
+    li.append(chip, document.createTextNode(' '), meta, document.createTextNode(' '), badge,
+              document.createTextNode(' '), profileChip, document.createTextNode(' '), overrideBtn);
     if (entry.tier_reason) {
       const r = document.createElement('span');
       r.className = 'tier-reason';
@@ -231,6 +290,7 @@
     admit.textContent = 'Admit';
     admit.addEventListener('click', () => {
       lastStudentEmail = entry.email;
+      lastStudentDisplayName = entry.display_name || null;
       lastStudentHeadphones = !!entry.headphones_confirmed;
       lastStudentAcousticProfile = entry.acoustic_profile || (entry.headphones_confirmed ? 'headphones' : 'speakers');
       handleProxy.admit(entry.id);
@@ -244,7 +304,8 @@
     rejectAndBlock.textContent = 'Reject & block (10 min)';
     rejectAndBlock.addEventListener('click', () => handleProxy.rejectAndBlock(entry.id));
     li.append(document.createTextNode(' '), admit, reject, rejectAndBlock);
-
+    const inviteForm = renderInviteForm(entry, slug);
+    if (inviteForm) li.append(inviteForm);
     // Lobby message inline form.
     const msgForm = document.createElement('form');
     msgForm.className = 'lobby-msg-form';
@@ -379,7 +440,7 @@
       const sessionRoot = document.getElementById('session-root');
       sessionUiHandle = window.sbSessionUI.mount(sessionRoot, {
         isTeacher: true,
-        remoteName: lastStudentEmail,
+        remoteName: lastStudentDisplayName || lastStudentEmail,
         remoteRoleLabel: 'Student',
         localStream: localStream || null,
         remoteStream: remoteStream && remoteStream.getTracks().length > 0 ? remoteStream : null,

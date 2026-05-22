@@ -1,15 +1,20 @@
 // File: server/src/http/teacher_invite.rs
 // Purpose: Teacher-facing invitation routes — GET shows a minimal invite form,
 //          POST validates, rate-checks, issues invite, and sends email.
-// Role: HTTP surface for teacher inviting a student by email.
-// Exports: get_invite_form, post_teacher_invite
-// Depends: axum, auth::resolve_teacher_from_cookie, auth::student_invite, auth::mailer
-// Invariants: Both routes require a valid teacher session cookie for the slug.
+//          Also: GET /teach/:slug/students list; POST /teach/:slug/students/:id/revoke.
+// Role: HTTP surface for teacher inviting a student by email and managing relationships.
+// Exports: get_invite_form, post_teacher_invite, get_teacher_students, post_revoke_student,
+//          StudentRow, PendingInviteRow, StudentsResponse
+// Depends: axum, auth::resolve_teacher_from_cookie, auth::student_invite, auth::mailer,
+//          http::teach::set_private_headers
+// Invariants: All routes require a valid teacher session cookie for the slug.
 //             Slug ownership validated against teachers table (id + slug match).
 //             Email validation: contains '@', ≤ 254 chars.
 //             Rate limit: 20 invites per teacher per hour.
 //             Mailer errors return 503; raw token/URL not logged on mailer failure.
-// Last updated: Sprint 32a (2026-05-21) -- initial implementation
+//             get_teacher_students: active students only; pending invitations capped at 20.
+//             post_revoke_student: returns 404 if no active row found (no-row or already revoked).
+// Last updated: Sprint 32c (2026-05-22) -- add get_teacher_students, post_revoke_student
 
 use std::sync::Arc;
 
@@ -23,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::auth::{magic_link::TeacherId, resolve_teacher_from_cookie};
 use crate::auth::student_invite::{check_invite_rate, issue_invite};
 use crate::error::{AppError, Result};
+use crate::http::teach::set_private_headers;
 use crate::state::AppState;
 
 const INVITE_RATE_LIMIT: usize = 20;
@@ -120,4 +126,124 @@ pub async fn post_teacher_invite(
     }
 
     Ok((StatusCode::OK, Json(InviteOk { invitation_id: issued.invitation_id })).into_response())
+}
+
+// ---------------------------------------------------------------------------
+// Students list and revoke routes
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct StudentRow {
+    pub student_id: i64,
+    pub display_name: String,
+    pub email: String,
+    pub session_count: i64,
+    pub last_session_at: Option<i64>,
+    pub status: String,
+}
+
+#[derive(Serialize)]
+pub struct PendingInviteRow {
+    pub invitation_id: i64,
+    pub invited_email: String,
+    pub sent_at: i64,
+    pub expires_at: i64,
+}
+
+#[derive(Serialize)]
+pub struct StudentsResponse {
+    pub students: Vec<StudentRow>,
+    pub pending_invitations: Vec<PendingInviteRow>,
+}
+
+/// GET /teach/:slug/students — list active students and pending invitations.
+pub async fn get_teacher_students(
+    State(state): State<Arc<AppState>>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let teacher_id = require_teacher_owns_slug(&state, &headers, &slug).await?;
+
+    // Active students: aggregate query — no N+1.
+    let rows: Vec<(i64, String, String, String, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT
+           sa.id            AS student_id,
+           sa.display_name,
+           sa.email,
+           ts.status,
+           COUNT(se.id) FILTER (WHERE se.ended_at IS NOT NULL) AS session_count,
+           MAX(se.ended_at)                                     AS last_session_at
+         FROM teacher_students ts
+         JOIN  student_accounts sa ON sa.id   = ts.student_id
+         LEFT JOIN students      s  ON s.email = sa.email AND s.teacher_id = $1
+         LEFT JOIN session_events se ON se.student_id = s.id AND se.teacher_id = $1
+         WHERE ts.teacher_id = $1 AND ts.status = 'active'
+         GROUP BY sa.id, sa.display_name, sa.email, ts.status
+         ORDER BY sa.display_name",
+    )
+    .bind(teacher_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let students: Vec<StudentRow> = rows
+        .into_iter()
+        .map(|(student_id, display_name, email, status, session_count, last_session_at)| {
+            StudentRow { student_id, display_name, email, session_count, last_session_at, status }
+        })
+        .collect();
+
+    // Pending invitations: separate query, capped at 20.
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let inv_rows: Vec<(i64, String, i64, i64)> = sqlx::query_as(
+        "SELECT id, invited_email, sent_at, expires_at
+         FROM student_invitations
+         WHERE teacher_id = $1
+           AND accepted_at IS NULL
+           AND expires_at > $2
+         ORDER BY sent_at DESC
+         LIMIT 20",
+    )
+    .bind(teacher_id)
+    .bind(now)
+    .fetch_all(&state.db)
+    .await?;
+
+    let pending_invitations: Vec<PendingInviteRow> = inv_rows
+        .into_iter()
+        .map(|(id, invited_email, sent_at, expires_at)| PendingInviteRow {
+            invitation_id: id,
+            invited_email,
+            sent_at,
+            expires_at,
+        })
+        .collect();
+
+    let body = StudentsResponse { students, pending_invitations };
+    let mut resp = Json(body).into_response();
+    set_private_headers(resp.headers_mut());
+    Ok(resp)
+}
+
+/// POST /teach/:slug/students/:student_id/revoke — revoke active student relationship.
+pub async fn post_revoke_student(
+    State(state): State<Arc<AppState>>,
+    Path((slug, student_id)): Path<(String, i64)>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let teacher_id = require_teacher_owns_slug(&state, &headers, &slug).await?;
+
+    let result = sqlx::query(
+        "UPDATE teacher_students SET status = 'revoked'
+         WHERE teacher_id = $1 AND student_id = $2 AND status = 'active'",
+    )
+    .bind(teacher_id)
+    .bind(student_id)
+    .execute(&state.db)
+    .await?;
+
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound);
+    }
+
+    Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response())
 }

@@ -7,7 +7,7 @@
 //             Cache-Control: no-store. /healthz body is fixed JSON.
 //             /api/dev-blob/* is only compiled and mounted in debug builds + dev mode.
 //             /api/media/:token is public — the token itself is the auth.
-// Last updated: Sprint 32a (2026-05-21) -- student_invite and teacher_invite routes
+// Last updated: Sprint 32c (2026-05-22) -- add get_teacher_students and post_revoke_student routes
 
 pub mod dashboard;
 pub mod health;
@@ -22,6 +22,7 @@ pub mod security_headers;
 pub mod signup;
 pub mod static_assets;
 pub mod student_invite;
+pub mod student_portal;
 pub mod synthetic_auth;
 pub mod teach;
 pub mod teacher_invite;
@@ -92,9 +93,21 @@ pub fn router(state: Arc<AppState>) -> Router {
         // Student invitation claim
         .route("/student/invite/:token", get(student_invite::get_invite_claim_page))
         .route("/student/invite", post(student_invite::post_invite_claim))
+        // Student portal (sign-in, dashboard, authenticated recording access)
+        .route("/student",
+            get(student_portal::get_student_signin).post(student_portal::post_student_login))
+        .route("/student/auth",
+            get(student_portal::get_student_auth).post(student_portal::post_student_auth))
+        .route("/student/dashboard", get(student_portal::get_student_dashboard))
+        .route("/student/recordings/:id", get(student_portal::get_student_recording))
         // Teacher invite send
         .route("/teach/:slug/students/invite",
             get(teacher_invite::get_invite_form).post(teacher_invite::post_teacher_invite))
+        // Teacher students list and revoke
+        .route("/teach/:slug/students",
+            get(teacher_invite::get_teacher_students))
+        .route("/teach/:slug/students/:student_id/revoke",
+            post(teacher_invite::post_revoke_student))
         .merge(static_assets::routes(&state.config));
 
     // Dev-only blob serving (compile-time gated to debug builds).

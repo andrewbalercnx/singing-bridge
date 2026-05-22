@@ -2,7 +2,7 @@
 // Purpose: Shared test harness — spawn_app, dev-mail reader, WS client, TestOpts config overrides.
 // Role: Keep integration-test bodies short and behaviour-focused. TestOpts allows per-test config
 //       overrides (e.g. accomp_upload_max_bytes) without spawning a full production config.
-// Last updated: Sprint 34 (2026-05-22) -- student_upload_max_bytes added to TestOpts
+// Last updated: Sprint 35 (2026-05-22) -- FailingMailer + mailer override added to TestOpts
 
 #![allow(dead_code)]
 
@@ -18,6 +18,29 @@ use dashmap::DashMap;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use argon2::Params;
+/// A Mailer implementation that always returns an error. Injected via TestOpts::mailer to test
+/// 503 paths and verify that transaction commits happen before the mailer is called.
+pub struct FailingMailer;
+
+#[async_trait::async_trait]
+impl singing_bridge_server::auth::mailer::Mailer for FailingMailer {
+    async fn send_magic_link(&self, _: &str, _: &url::Url) -> Result<(), singing_bridge_server::auth::mailer::MailerError> {
+        Err(singing_bridge_server::auth::mailer::MailerError::Io(std::io::Error::other("test: mailer fail")))
+    }
+    async fn send_recording_link(&self, _: &str, _: &url::Url) -> Result<(), singing_bridge_server::auth::mailer::MailerError> {
+        Err(singing_bridge_server::auth::mailer::MailerError::Io(std::io::Error::other("test: mailer fail")))
+    }
+    async fn send_token_disabled_notification(&self, _: &str, _: &url::Url) -> Result<(), singing_bridge_server::auth::mailer::MailerError> {
+        Err(singing_bridge_server::auth::mailer::MailerError::Io(std::io::Error::other("test: mailer fail")))
+    }
+    async fn send_student_invite(&self, _: &str, _: &url::Url) -> Result<(), singing_bridge_server::auth::mailer::MailerError> {
+        Err(singing_bridge_server::auth::mailer::MailerError::Io(std::io::Error::other("test: mailer fail")))
+    }
+    async fn send_student_login(&self, _: &str, _: &url::Url) -> Result<(), singing_bridge_server::auth::mailer::MailerError> {
+        Err(singing_bridge_server::auth::mailer::MailerError::Io(std::io::Error::other("test: mailer fail")))
+    }
+}
+
 use singing_bridge_server::{
     auth::{
         mailer::{DevMailer, Mailer},
@@ -131,6 +154,8 @@ pub struct TestOpts {
     pub omr_running_timeout_ms: Option<u64>,
     /// Trust `CF-Connecting-IP` as the peer IP (default: false — socket address used).
     pub trust_forwarded_for: bool,
+    /// Override the mailer (defaults to DevMailer). Use FailingMailer to test 503 paths.
+    pub mailer: Option<Arc<dyn singing_bridge_server::auth::mailer::Mailer>>,
 }
 
 impl Default for TestOpts {
@@ -154,6 +179,7 @@ impl Default for TestOpts {
             omr_poll_interval_ms: None,
             omr_running_timeout_ms: None,
             trust_forwarded_for: false,
+            mailer: None,
         }
     }
 }
@@ -343,7 +369,10 @@ pub async fn spawn_app_with(opts: TestOpts) -> TestApp {
     config.trust_forwarded_for = opts.trust_forwarded_for;
 
     let pool = init_pool(&db_url).await.unwrap();
-    let mailer: Arc<dyn Mailer> = Arc::new(DevMailer::new(&config.dev_mail_dir).await.unwrap());
+    let mailer: Arc<dyn Mailer> = match opts.mailer {
+        Some(m) => m,
+        None => Arc::new(DevMailer::new(&config.dev_mail_dir).await.unwrap()),
+    };
     let blob_dir = tempfile::tempdir().unwrap();
     let blob: Arc<dyn BlobStore> = match opts.blob {
         Some(b) => b,
@@ -1019,10 +1048,7 @@ pub async fn insert_recording_email_hash_only(
 /// Insert a `student_assets` row with a fake blob key. Returns the asset id.
 /// Use in tests that need a pre-existing asset without going through the upload endpoint.
 pub async fn seed_student_asset(app: &TestApp, student_id: i64, title: &str) -> i64 {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    let now = ::time::OffsetDateTime::now_utc().unix_timestamp();
     let blob_key = format!("seed-asset-{student_id}-{}", uuid::Uuid::new_v4());
     let (id,): (i64,) = sqlx::query_as(
         "INSERT INTO student_assets \

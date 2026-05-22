@@ -5,7 +5,7 @@
 //          handleUpload, loadShared, loadOwn, init
 // Last updated: Sprint 36 (2026-05-22) -- initial implementation
 
-(function (root, factory) {
+(function (factory) {
   'use strict';
   var mod = factory();
   if (typeof module === 'object' && module.exports) {
@@ -14,7 +14,7 @@
   if (typeof window !== 'undefined') {
     window.sbStudentLibrary = mod;
   }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+})(function () {
   'use strict';
 
   // client pre-check; keep in sync with server DefaultBodyLimit

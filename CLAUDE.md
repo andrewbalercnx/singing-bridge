@@ -192,6 +192,12 @@ This is a 10-second check.
    VERIFIED) with a resolution note.
 7. `./scripts/archive-plan.sh <N> "<title>"`.
 8. Commit and push.
+9. **Watch CI**: `python3 scripts/watch-deploy.py` — polls GitHub Actions
+   for the current HEAD commit, streams the run, and prints a compact
+   failure summary on exit 1. Iterate on failures up to **3 times**; if
+   CI is still red after 3 fix-commit cycles, stop and escalate rather
+   than burning more resources. Exit code 2 (run not found) is safe to
+   retry once after 60s.
 
 ### "human review on" / "human review off"
 

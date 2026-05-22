@@ -1234,6 +1234,221 @@ Two problems are fixed together because they share the same root: job state live
 
 ---
 
+## Sprint 34: Student Portal — Library Data Layer
+
+tdd: true
+
+**Goal:** Lay the database and server foundation for student asset uploads, teacher
+library sharing, and practice recordings — all three subsequent UI sprints depend on
+this layer being in place.
+
+**Background:**
+Design documents: `Documentation/student-portal-design.md` and
+`Documentation/student-portal-ux.md`.
+
+**Deliverables:**
+
+- Migration `0018_student_assets.sql` — `student_assets` table (student audio uploads:
+  WAV/MP3, ≤ 100 MB, title, duration_s, mime_type, file_size_bytes, soft delete)
+- Migration `0019_accompaniment_shares.sql` — `accompaniment_shares` table (teacher
+  grants student access to an accompaniment; indexes on student_id and accompaniment_id)
+- Migration `0020_practice_recordings.sql` — `practice_recordings` table (student solo
+  session recordings; optional FK to accompaniment_id or student_asset_id; index on
+  student_id)
+- `POST /api/student/library/upload` — WAV/MP3 upload; magic-byte validation; 100 MB
+  body limit; duration parsed from WAV RIFF header; for MP3 estimated from ID3 frame;
+  stores blob, inserts `student_assets` row, returns `{ id, title, duration_s }`
+- `GET /api/student/library/own` — lists non-deleted `student_assets` for current student
+- `DELETE /api/student/library/own/:id` — soft-delete; 404 if not owned by current student
+- `POST /teach/:slug/library/:id/share` — idempotent; validates accompaniment ownership;
+  inserts `accompaniment_shares` rows; accepts `{ student_ids: [bigint] }`
+- `DELETE /teach/:slug/library/:id/share/:student_id` — removes share row
+- `GET /teach/:slug/library/:id/shares` — lists current shares for an accompaniment
+- `GET /api/student/library/shared` — lists accompaniments shared with current student
+  via `accompaniment_shares`; includes title, teacher name, has_score flag
+- Media token extension: two new grant types — `StudentAsset` (checks
+  `student_assets.student_id`) and `SharedAccompaniment` (checks `accompaniment_shares`)
+
+**Exit criteria:**
+- Migration pre-flight: `ls server/migrations/ | sort` confirms slots 0018–0020 are free
+- Student uploads a valid WAV → `student_assets` row created; blob stored; `duration_s` populated
+- Student uploads a valid MP3 → stored; `duration_s` estimated or NULL (not an error)
+- Student uploads a PDF → 400 INVALID_MIME
+- Student uploads a 101 MB WAV → 400 FILE_TOO_LARGE
+- Teacher shares accompaniment X with students A and B → two `accompaniment_shares` rows
+- Teacher shares with student A a second time → idempotent; still one row
+- Teacher unshares → row deleted
+- `GET /api/student/library/shared` returns accompaniment X only for student A and B, not C
+- Media token issued for a shared accompaniment works for the correct student; 403 for another
+- Media token issued for own student asset works for owner; 403 for another student
+
+**Status:** PENDING
+
+---
+
+## Sprint 35: Student Portal — Teacher Share UI
+
+**Goal:** Teachers can share library items with specific students directly from the
+library page, with immediate visibility of who has access.
+
+**Deliverables:**
+
+- "Share" button added to each accompaniment card in the teacher library UI (`library.js`
+  / library HTML)
+- Share modal: lists active students (from `teacher_students`); pre-ticks currently shared
+  students; saves via `POST .../share` and `DELETE .../share/:student_id` as needed
+- "Shared with N students" badge below each accompaniment title (fetched from
+  `GET .../shares`); absent when N = 0
+- Empty state in modal when teacher has no active students: explanatory text with link
+  to Students tab
+- Existing library page layout and interactions unchanged
+
+**Exit criteria:**
+- Teacher with two active students opens share modal for an accompaniment; both students
+  listed; neither pre-ticked (fresh state)
+- Teacher ticks one student and saves; badge shows "Shared with 1 student"
+- Teacher opens modal again; that student is pre-ticked; teacher unticks and saves; badge
+  disappears
+- Teacher with no active students sees empty-state message in modal
+- No regressions to existing library upload, OMR trigger, or variant management flows
+
+**Status:** PENDING
+
+---
+
+## Sprint 36: Student Portal — Library Page
+
+**Goal:** Students can browse teacher-shared tracks and their own uploads, and upload new
+audio tracks, from a dedicated library page.
+
+**Deliverables:**
+
+- `GET /student/library` — new HTML page served from server (requires `sb_student_session`)
+- Top navigation bar with four tabs (Home / Library / Practice / Recordings); bottom tab
+  bar on ≤ 600 px viewport
+- Teacher-Shared section: lists items from `GET /api/student/library/shared`; sorted
+  newest-share-first; shows title, teacher name, "score available" badge; "Open in
+  Practice Room" button links to `/student/practice?shared=<id>`
+- My Tracks section: lists items from `GET /api/student/library/own`; shows title,
+  duration, file size, upload date; "Open in Practice Room" and "Delete" per row
+- Upload UI: drag-and-drop zone with file input fallback; client-side MIME + size check
+  before submit; progress bar; inline error on rejection; new row appears at top on success
+- Inline title rename for own tracks (PATCH endpoint or re-use POST)
+- Navigation bar added to `/student/dashboard` (Home tab) to maintain consistency
+- Empty states for both sections
+
+**Exit criteria:**
+- Authenticated student visits `/student/library`; both sections render
+- Shared section shows exactly the accompaniments their teacher shared; absent items not
+  visible
+- Student uploads a WAV; progress bar shown; row appears with correct title and duration
+- Student uploads a file > 100 MB; client-side error shown; no server request made
+- Student deletes own track; confirmation prompt shown; row disappears; track no longer
+  in list on reload
+- Unauthenticated request to `/student/library` → redirect to `/student`
+- Navigation tabs visible on desktop and mobile; active tab highlighted
+
+**Status:** PENDING
+
+---
+
+## Sprint 37: Student Portal — Practice Room
+
+tdd: false
+
+**Goal:** Students can select a track from their library, play it with score-view sync,
+record themselves singing, and upload the recording to the server.
+
+**Background:**
+Practice session is entirely client-side: Web Audio API for playback, `MediaRecorder`
+for microphone capture only, `POST /api/student/practice/recordings` for upload.
+No WebSocket or WebRTC involvement. See `Documentation/student-portal-design.md` §
+"Practice session architecture".
+
+**Deliverables:**
+
+- `GET /student/practice` — new HTML page (requires `sb_student_session`)
+- Track picker: dropdown with "No track", Teacher Shared group, My Tracks group; populated
+  from `GET /api/student/library/shared` + `GET /api/student/library/own`
+- URL param pre-load: `?shared=<id>` or `?own=<id>` pre-selects a track on page load
+- Audio playback: Web Audio API; fetches asset via media token; play / pause / seek
+- Score view: rasterised pages + bar-highlight driven by playhead position (reuse
+  `score-view.js` rendering; new client-side audio clock instead of WebRTC signal);
+  shown only for teacher-shared accompaniments with pages; mobile toggle
+- Microphone input: `getUserMedia({ audio: true })`; level meter animates
+- Recording: `MediaRecorder` captures mic only; timer counts up; `beforeunload` guard
+- Stop → save dialog: editable title (default "Practice — {date}"); Save / Discard
+- Save: uploads WebM blob via `POST /api/student/practice/recordings` with optional
+  `accompaniment_id` or `student_asset_id` context; spinner during upload; success toast
+  "Saved. Your teacher has been notified."
+- Navigation bar consistent with Library and Dashboard pages
+
+**Exit criteria:**
+- Student opens practice room with no track; mic level meter animates; "Start Recording"
+  enabled
+- Student selects a teacher-shared accompaniment with score; score pages appear; bar
+  highlights track playhead
+- Student selects own uploaded track; no score view shown
+- Student records 30 seconds; stops; save dialog appears with default title
+- Student saves; upload completes; success toast shown; recording appears in
+  `/student/recordings` on reload
+- Student discards; no server request made
+- Student navigates away mid-recording; browser `beforeunload` dialog fires
+- Unauthenticated request → redirect to `/student`
+
+**Status:** PENDING
+
+---
+
+## Sprint 38: Student Portal — Practice Recordings & Teacher Notifications
+
+tdd: true
+
+**Goal:** Complete the recording lifecycle: students can review and download their
+practice recordings; teachers are notified by email on upload and can see student
+practice recordings in their recording list.
+
+**Deliverables:**
+
+- `GET /api/student/practice/recordings` — list own practice recordings (id, title,
+  duration_s, created_at, accompaniment_title if set, student_asset_title if set)
+- `DELETE /api/student/practice/recordings/:id` — soft-delete; 404 if not owned by
+  current student
+- Media token grant for `PracticeRecording`: student access (owner) + teacher access
+  (active teacher_students relationship); `Content-Disposition: attachment` for download
+- Cleanup worker extended to purge soft-deleted `student_assets` and `practice_recordings`
+  after 30 days (matching existing recording purge policy)
+- Student Recordings page extended: "My Practice Recordings" section below lesson
+  recordings; Play / Download / Delete per row; 5-second undo on delete
+- Teacher recording list (`GET /api/recordings`) gains `include_practice=true` query
+  param; merges practice recordings from active students; each entry carries
+  `source: "practice"`, `student_display_name`, `student_id`
+- Teacher recording list UI: filter dropdown (All / Lessons / Student Practice); practice
+  rows show "Solo" badge; teachers can play but not delete
+- Email notification on `POST /api/student/practice/recordings`: looks up teacher via
+  `teacher_students`; sends email with student name, recording title, duration, link to
+  teacher recording list; send failure is logged but does not fail the upload response
+- Lesson recordings download: add `Content-Disposition: attachment` to
+  `GET /student/recordings/:recording_id` (currently streams without download header)
+
+**Exit criteria:**
+- Student uploads practice recording; teacher receives notification email within 30 s
+- Email contains correct student name, title, and link to teacher recording list
+- Student visits Recordings page; practice recording appears with Play, Download, Delete
+- Student deletes practice recording; undo toast shown; re-deletes after 5 s; row gone
+  on reload; blob purged after 30 days
+- Teacher opens recording list with filter "Student Practice"; student's recording visible
+  with "Solo" badge; clicking Play streams the recording
+- Teacher cannot see another teacher's student practice recordings
+- Teacher recording delete does not affect practice recordings (no delete button shown)
+- Student downloads lesson recording; browser download dialog appears (Content-Disposition)
+- Student downloads practice recording; browser download dialog appears
+- Email send failure (simulated) → upload still returns 201; error logged
+
+**Status:** PENDING
+
+---
+
 ## Backlog
 
 ### TODO: MIDI → MusicXML via MuseScore

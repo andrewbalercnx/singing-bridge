@@ -19,7 +19,7 @@ Exports:
   - find_untracked_source_files, preflight_code_review,
     PreflightResult -- Sprint 2 pre-flight check surface
 
-Last updated: Sprint 15 (2026-04-23) -- no functional changes; header refreshed
+Last updated: Sprint 33 (2026-05-22) -- sort test files first in source_files selection to ensure compressed rendering activates before 15-file cap
 
 Council of Experts review system for pair programming workflow.
 
@@ -1127,6 +1127,10 @@ def gather_code_materials(
         for f in untracked:
             if f not in source_files:
                 source_files.append(f)
+
+    # Sort test files first so compressed rendering activates for them
+    # before the 15-file cap excludes them. Production files follow.
+    source_files.sort(key=lambda f: (0 if _is_test_file(f) else 1, f))
 
     db_path = repo_root / ".claude" / "codebase.db"
     db_path_arg = db_path if db_path.exists() else None

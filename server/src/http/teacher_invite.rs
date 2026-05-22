@@ -15,7 +15,7 @@
 //             get_teacher_students: active students capped at LIMIT 200 (UI caps at 10);
 //             pending invitations capped at 20.
 //             post_revoke_student: returns 404 if no active row found (no-row or already revoked).
-// Last updated: Sprint 32C (2026-05-22) -- add get_teacher_students, post_revoke_student
+// Last updated: Sprint 32D (2026-05-22) -- F54: extract query_pending_invitations helper
 
 use std::sync::Arc;
 

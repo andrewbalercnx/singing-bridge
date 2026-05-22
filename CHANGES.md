@@ -11,6 +11,19 @@
 > **Commit:** `<sha>`
 > ```
 
+## Sprint 32D: Student return auth + dashboard cleanup — 2026-05-22
+
+**Files changed:**
+- `server/src/http/student_portal.rs` — fragment-based `build_auth_url` (`#token=`); `get_student_auth` simplified to static page; 45-char cap in `peer_ip_string`; updated invariant header
+- `web/assets/student-auth.js` — new: reads `#token` from URL fragment, fills hidden form input, calls `history.replaceState`, auto-submits; null guards for form/inputEl; URIError catch
+- `web/assets/dashboard.js` — F53: extract `_buildStudentRow(s, slug)` from `renderStudents` (private, not exported)
+- `server/src/http/teacher_invite.rs` — F54: extract `query_pending_invitations` async helper from `get_teacher_students`
+- `web/assets/tests/student-auth.test.js` — new: 6 tests (hash extraction, no-submit on empty/malformed, history order, XSS safety, null DOM)
+- `server/tests/http_student_portal.rs` — collapse 5 stale GET tests; add fragment URL test; 2 new POST auth tests; CF-IP oversized + boundary tests; update `test_get_student_auth_does_not_consume_token`
+- `server/tests/common/mod.rs` — `trust_forwarded_for` field added to `TestOpts`
+
+**Commit:** `4e7f1d1`
+
 ## Sprint 33: DB-backed OMR job queue — 2026-05-22
 
 **Files changed:**

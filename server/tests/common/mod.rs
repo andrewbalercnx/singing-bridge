@@ -2,7 +2,7 @@
 // Purpose: Shared test harness — spawn_app, dev-mail reader, WS client, TestOpts config overrides.
 // Role: Keep integration-test bodies short and behaviour-focused. TestOpts allows per-test config
 //       overrides (e.g. accomp_upload_max_bytes) without spawning a full production config.
-// Last updated: Sprint 33 (2026-05-22) -- seed_omr_state, run_one_worker_tick; latest_mail_by_kind, issue_login_token_for, insert_recording_* helpers (R1)
+// Last updated: Sprint 32D (2026-05-22) -- trust_forwarded_for field added to TestOpts
 
 #![allow(dead_code)]
 

@@ -13,7 +13,7 @@
 //             POST /student/login response is identical for known and unknown email (no enumeration).
 //             GET /student/recordings/:id returns 404 (not redirect) when unauthenticated.
 //             Email-hash fallback uses hash_token(&lower(email)) — no pepper.
-// Last updated: Sprint 33 (2026-05-22) -- warn on rate-limit DB errors (R1 fix)
+// Last updated: Sprint 32D (2026-05-22) -- fragment auth URL; static GET handler; 45-char CF-IP cap
 
 use std::net::SocketAddr;
 use std::sync::Arc;

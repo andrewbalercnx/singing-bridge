@@ -1188,7 +1188,7 @@ The plan must include a formal ADR amendment narrowing the stateless-student rul
 - Other student's `recording_id` → 404
 - `renderStudents` and `get_teacher_students` each ≤ 60 lines
 
-**Status:** PENDING
+**Status:** COMPLETE
 
 ---
 

@@ -9,7 +9,7 @@
 //             recording, library, and students fetches are independent — one failure does not suppress the others.
 //             active list capped at 10 with +N more indicator; pending invitations capped at 20.
 //             revoke button disabled on first click (double-submit prevention).
-// Last updated: Sprint 32C (2026-05-22) -- add Students panel
+// Last updated: Sprint 32D (2026-05-22) -- F53: extract _buildStudentRow helper
 
 (function () {
   'use strict';

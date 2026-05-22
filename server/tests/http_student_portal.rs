@@ -3,7 +3,7 @@
 //          validation/consumption, dashboard, and authenticated recording access.
 // Role: Proves auth invariants, no-enumeration responses, session revocation,
 //       rate limiting, email-hash fallback, and recording access control.
-// Last updated: Sprint 33 (2026-05-22) -- fix broken hash assertion (R1); test helpers implemented
+// Last updated: Sprint 32D (2026-05-22) -- fragment auth tests; CF-IP boundary tests; POST auth coverage
 
 mod common;
 

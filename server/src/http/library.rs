@@ -21,7 +21,7 @@
 //             score_render_status lifecycle: pending → rendering → done | failed.
 //             recover_pending_score_renders re-queues stuck variants on startup.
 //             post_parts: 422 when asset has no pdf_blob_key; enqueue is idempotent on queued/running; 409 on done.
-// Last updated: Sprint 33 (2026-05-22) -- replace in-memory OMR job with DB-backed queue (enqueue only)
+// Last updated: Sprint 33 (2026-05-22) -- score render triggered on all post_variant calls when musicxml available
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -1241,8 +1241,10 @@ pub(crate) async fn post_variant(
         }
     };
 
-    // Spawn background task: render per-variant score SVG pages when musicxml + part_indices available.
-    if use_per_variant {
+    // Spawn background task: render per-variant score SVG pages whenever musicxml is available.
+    // This covers both the per-variant path (part_indices provided) and the asset-MIDI fallback
+    // (no part_indices — renders all parts with the requested transpose).
+    if musicxml_key_opt.is_some() {
         let part_indices = req.part_indices.clone().unwrap_or_default();
         spawn_variant_score_render(Arc::clone(&state), asset_id, teacher_id, vid, part_indices, req.transpose_semitones);
     }

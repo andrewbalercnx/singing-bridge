@@ -17,7 +17,7 @@ Role:
 
 Exports: None (CLI only)
 Depends: pathlib, re, json, subprocess, sys, argparse
-Last updated: Sprint 26 (2026-05-06) -- initial implementation
+Last updated: Sprint 33 (2026-05-22) -- ledger fallback, absent-data warnings, source annotation
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ _COUNCIL_DIR = _REPO_ROOT / "council"
 _RETRO_DIR = _REPO_ROOT / "Documentation"
 
 _DEFAULT_MODEL = "claude-haiku-4-5-20251001"
+_LEDGER_PATH = _REPO_ROOT / "Documentation" / "council-ledger.jsonl"
 
 # ---------------------------------------------------------------------------
 # Data loading
@@ -80,49 +81,127 @@ def _load_metrics(sprint: str) -> list[dict]:
     return rows
 
 
-def _summarise_sprint(sprint: str, findings: list[dict], metrics: list[dict]) -> dict:
-    total = len(findings)
-    by_sev: dict[str, int] = {"High": 0, "Medium": 0, "Low": 0}
-    by_lens: dict[str, int] = {}
-    by_status: dict[str, int] = {}
-    max_round = 0
+def _load_ledger() -> dict[str, dict]:
+    """Return the committed compact ledger, keyed by sprint id."""
+    if not _LEDGER_PATH.exists():
+        return {}
+    entries: dict[str, dict] = {}
+    for line in _LEDGER_PATH.read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+            entries[entry["sprint"]] = entry
+        except (json.JSONDecodeError, KeyError):
+            continue
+    return entries
 
-    for f in findings:
-        by_sev[f["severity"]] = by_sev.get(f["severity"], 0) + 1
-        by_lens[f["lens"]] = by_lens.get(f["lens"], 0) + 1
-        by_status[f["status"]] = by_status.get(f["status"], 0) + 1
-        m = re.match(r"R(\d+)", f["round"])
-        if m:
-            max_round = max(max_round, int(m.group(1)))
 
-    resolved = by_status.get("ADDRESSED", 0) + by_status.get("WONTFIX", 0) + by_status.get("VERIFIED", 0)
-    pct = round(resolved / total * 100) if total else 0
+def _summarise_sprint(
+    sprint: str,
+    findings: list[dict],
+    metrics: list[dict],
+    ledger_entry: dict | None = None,
+) -> dict:
+    """Build a per-sprint summary dict.
 
-    # pull token / timing from metrics
-    last_metric = metrics[-1] if metrics else {}
-    review_type = last_metric.get("review_type", "?")
-    input_per_member = last_metric.get("est_input_tokens_per_member")
-    codegraph_tokens = last_metric.get("est_mat_codegraph_tokens")
-    src_tokens = last_metric.get("est_mat_source_files_tokens")
+    When findings is empty but a ledger_entry exists, the aggregated counts
+    from the ledger are used so cross-sprint tables are not silently blank.
+    Per-finding detail (high_findings, open_findings, wontfix_findings) is
+    only available when the full findings file is loaded.
+    """
+    if findings:
+        total = len(findings)
+        by_sev: dict[str, int] = {"High": 0, "Medium": 0, "Low": 0}
+        by_lens: dict[str, int] = {}
+        by_status: dict[str, int] = {}
+        max_round = 0
 
+        for f in findings:
+            by_sev[f["severity"]] = by_sev.get(f["severity"], 0) + 1
+            by_lens[f["lens"]] = by_lens.get(f["lens"], 0) + 1
+            by_status[f["status"]] = by_status.get(f["status"], 0) + 1
+            m = re.match(r"R(\d+)", f["round"])
+            if m:
+                max_round = max(max_round, int(m.group(1)))
+
+        resolved = (
+            by_status.get("ADDRESSED", 0)
+            + by_status.get("WONTFIX", 0)
+            + by_status.get("VERIFIED", 0)
+        )
+        pct = round(resolved / total * 100) if total else 0
+
+        last_metric = metrics[-1] if metrics else {}
+        review_type = last_metric.get("review_type", "?")
+        input_per_member = last_metric.get("est_input_tokens_per_member")
+        codegraph_tokens = last_metric.get("est_mat_codegraph_tokens")
+        src_tokens = last_metric.get("est_mat_source_files_tokens")
+
+        return {
+            "sprint": sprint,
+            "review_type": review_type,
+            "total": total,
+            "high": by_sev.get("High", 0),
+            "medium": by_sev.get("Medium", 0),
+            "low": by_sev.get("Low", 0),
+            "by_lens": by_lens,
+            "by_status": by_status,
+            "rounds": max_round,
+            "resolved_pct": pct,
+            "open_at_close": by_status.get("OPEN", 0),
+            "input_per_member": input_per_member,
+            "codegraph_tokens": codegraph_tokens,
+            "src_tokens": src_tokens,
+            "high_findings": [f for f in findings if f["severity"] == "High"],
+            "open_findings": [f for f in findings if f["status"] == "OPEN"],
+            "wontfix_findings": [f for f in findings if f["status"] == "WONTFIX"],
+            "source": "findings_file",
+        }
+
+    if ledger_entry:
+        return {
+            "sprint": sprint,
+            "review_type": ledger_entry.get("review_type", "?"),
+            "total": ledger_entry.get("total", 0),
+            "high": ledger_entry.get("high", 0),
+            "medium": ledger_entry.get("medium", 0),
+            "low": ledger_entry.get("low", 0),
+            "by_lens": ledger_entry.get("by_lens", {}),
+            "by_status": ledger_entry.get("by_status", {}),
+            "rounds": ledger_entry.get("rounds", 0),
+            "resolved_pct": ledger_entry.get("resolved_pct", 0),
+            "open_at_close": ledger_entry.get("open_at_close", 0),
+            "input_per_member": ledger_entry.get("est_input_tokens_per_member"),
+            "codegraph_tokens": ledger_entry.get("est_mat_codegraph_tokens"),
+            "src_tokens": ledger_entry.get("est_mat_source_files_tokens"),
+            "high_findings": [],
+            "open_findings": [],
+            "wontfix_findings": [],
+            "source": "ledger",
+        }
+
+    # No data at all — return a stub so the tables don't silently omit the sprint.
     return {
         "sprint": sprint,
-        "review_type": review_type,
-        "total": total,
-        "high": by_sev.get("High", 0),
-        "medium": by_sev.get("Medium", 0),
-        "low": by_sev.get("Low", 0),
-        "by_lens": by_lens,
-        "by_status": by_status,
-        "rounds": max_round,
-        "resolved_pct": pct,
-        "open_at_close": by_status.get("OPEN", 0),
-        "input_per_member": input_per_member,
-        "codegraph_tokens": codegraph_tokens,
-        "src_tokens": src_tokens,
-        "high_findings": [f for f in findings if f["severity"] == "High"],
-        "open_findings": [f for f in findings if f["status"] == "OPEN"],
-        "wontfix_findings": [f for f in findings if f["status"] == "WONTFIX"],
+        "review_type": "?",
+        "total": 0,
+        "high": 0,
+        "medium": 0,
+        "low": 0,
+        "by_lens": {},
+        "by_status": {},
+        "rounds": 0,
+        "resolved_pct": None,
+        "open_at_close": 0,
+        "input_per_member": None,
+        "codegraph_tokens": None,
+        "src_tokens": None,
+        "high_findings": [],
+        "open_findings": [],
+        "wontfix_findings": [],
+        "source": "absent",
     }
 
 
@@ -135,9 +214,11 @@ def _format_summary_table(summaries: list[dict]) -> str:
     lines.append("|--------|------|----------|-------|--------|-----------|------------|")
     for s in summaries:
         h, m, lo = s["high"], s["medium"], s["low"]
+        res = f"{s['resolved_pct']}%" if s["resolved_pct"] is not None else "n/a"
+        src_note = f" ({s.get('source', '')})" if s.get("source") in ("ledger", "absent") else ""
         lines.append(
-            f"| S{s['sprint']} | {s['review_type']} | {s['total']} "
-            f"| {h}/{m}/{lo} | {s['rounds']} | {s['resolved_pct']}% "
+            f"| S{s['sprint']}{src_note} | {s['review_type']} | {s['total']} "
+            f"| {h}/{m}/{lo} | {s['rounds']} | {res} "
             f"| {s['open_at_close']} |"
         )
     return "\n".join(lines)
@@ -291,13 +372,30 @@ def main() -> int:
     )
     ns = parser.parse_args()
 
+    ledger = _load_ledger()
     summaries = []
     for sprint in ns.sprints:
         findings = _load_findings(sprint)
         metrics = _load_metrics(sprint)
-        if not findings:
-            print(f"  WARNING: no findings found for Sprint {sprint}", file=sys.stderr)
-        summaries.append(_summarise_sprint(sprint, findings, metrics))
+        entry = ledger.get(sprint)
+
+        if findings:
+            source = "findings file"
+        elif entry:
+            source = "ledger (summary only — no per-finding detail)"
+        else:
+            source = "ABSENT — no findings file or ledger entry"
+            print(
+                f"  WARNING: Sprint {sprint} has no data in findings-archive/ or "
+                f"council-ledger.jsonl. Run council-ledger-update.py --all to "
+                f"backfill, or the sprint may pre-date the council system.",
+                file=sys.stderr,
+            )
+
+        if not findings and source != "findings file":
+            print(f"  Sprint {sprint}: using {source}", file=sys.stderr)
+
+        summaries.append(_summarise_sprint(sprint, findings, metrics, ledger_entry=entry))
 
     sprint_range = f"S{ns.sprints[0]}–S{ns.sprints[-1]}" if len(ns.sprints) > 1 else f"S{ns.sprints[0]}"
     prompt = _build_prompt(summaries, sprint_range)

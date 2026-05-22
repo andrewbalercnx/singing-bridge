@@ -59,11 +59,11 @@ htmlcov/
 !.claude/skills/*.md
 .claude/worktrees/
 
-# Generated digest output + per-sprint findings archive (runtime state)
+# Generated digest output (runtime state, not committed)
 Documentation/FINDINGS_DIGEST.md
 Documentation/COUNCIL_METRICS_DIGEST.md
 Documentation/TOKEN_AUDIT.md
-Documentation/findings-archive/
+# findings-archive/ is intentionally tracked — committed at sprint close by archive-plan.sh
 
 # Pair programming working files (transient, per-sprint)
 PLAN_Sprint*.md

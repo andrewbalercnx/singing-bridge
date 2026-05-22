@@ -18,7 +18,7 @@
 # Example:
 #   ./scripts/archive-plan.sh 35 "Credential Issuance"
 #
-# Last updated: Sprint 6 (2026-04-16) -- terse 3-line default, --verbose restores detail
+# Last updated: Sprint 33 (2026-05-22) -- stage findings/metrics/ledger at sprint close
 
 set -euo pipefail
 
@@ -137,6 +137,21 @@ if [ -f "$FINDINGS_FILE" ]; then
             mkdir -p "$FINDINGS_ARCHIVE_DIR"
             cp "$FINDINGS_FILE" "$FINDINGS_ARCHIVE_DIR/FINDINGS_Sprint${SPRINT_NUM}.md"
             echo "==> Preserved FINDINGS to $FINDINGS_ARCHIVE_DIR/"
+
+            # Stage the findings file for the sprint-close commit.
+            git -C "$REPO_ROOT" add "Documentation/findings-archive/FINDINGS_Sprint${SPRINT_NUM}.md" 2>/dev/null || true
+
+            # Stage metrics JSONL if present.
+            METRICS_FILE="$REPO_ROOT/council/metrics_Sprint${SPRINT_NUM}.jsonl"
+            if [ -f "$METRICS_FILE" ]; then
+                git -C "$REPO_ROOT" add "council/metrics_Sprint${SPRINT_NUM}.jsonl" 2>/dev/null || true
+                echo "==> Staged metrics JSONL for commit."
+            fi
+
+            # Update the compact cross-sprint ledger and stage it.
+            python3 "$REPO_ROOT/scripts/council-ledger-update.py" \
+                --sprint "$SPRINT_NUM" --title "$TITLE" 2>/dev/null \
+                && git -C "$REPO_ROOT" add "Documentation/council-ledger.jsonl" 2>/dev/null || true
             ;;
         1)
             ;;  # component disabled; skip

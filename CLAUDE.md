@@ -146,6 +146,25 @@ subsections: **Property / invariant coverage**, **Failure-path
 coverage**, **Regression guards** (one per prior-round finding),
 **Fixture reuse plan**, **Test runtime budget** (+ flaky policy).
 
+Each deliverable in the plan must appear in the Test Strategy with at
+least one **named test function** (e.g. `test_omr_worker_rejects_empty_pdf`)
+matched to it. Aspirational prose ("test the happy path") is not a
+strategy — the test_quality reviewer will flag any deliverable with no
+named test as a [High] finding.
+
+### Domain migration pre-flight (mandatory before plan review)
+
+Before requesting plan review for any sprint that includes a database
+migration, run:
+
+```bash
+ls server/migrations/ | sort
+```
+
+Confirm the next migration number is not already taken. A number
+collision causes deploy-time failures and is a [High] domain finding.
+This is a 10-second check.
+
 ### "Complete"
 
 **Step 0 is mandatory and must not be skipped.**

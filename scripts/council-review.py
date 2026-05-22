@@ -3291,6 +3291,40 @@ def main():
     else:
         print("    WARNING: No verdict found in consolidated review")
 
+    # ----- Tracker sweep gate: mechanical enforcement of OPEN finding rule -----
+    # S33 retrospective: consolidator approved with 5 OPEN findings despite rule 5
+    # in its lens. Enforce the gate in code so it cannot be bypassed by the model.
+    if "APPROVED" in (verdict or "") and all_findings:
+        open_no_resolution = [
+            f for f in all_findings
+            if f.get("status") == "OPEN" and not f.get("resolution", "").strip()
+        ]
+        if open_no_resolution:
+            n = len(open_no_resolution)
+            ids = ", ".join(f"F{f['id']}" for f in open_no_resolution)
+            print()
+            print(f"  TRACKER SWEEP GATE: {n} finding(s) remain OPEN with no resolution note ({ids}).")
+            print(f"  Overriding APPROVED → CHANGES_REQUESTED (process invariant).")
+            sweep_banner = (
+                f"\n\n---\n"
+                f"**TRACKER SWEEP GATE (mechanical override):** {n} finding(s) remain OPEN "
+                f"with no resolution note — {ids}. "
+                f"Assign ADDRESSED, WONTFIX, or VERIFIED before archiving.\n"
+            )
+            consolidated = consolidated.rstrip() + sweep_banner
+            consolidated = re.sub(
+                r"(\*\*Verdict:\*\*\s*).*",
+                r"\1CHANGES_REQUESTED",
+                consolidated, count=1,
+            )
+            consolidated = re.sub(
+                r"(## Verdict:\s*).*",
+                r"\1CHANGES_REQUESTED",
+                consolidated, count=1,
+            )
+            review_output_file.write_text(consolidated)
+            verdict = "CHANGES_REQUESTED"
+
     # ----- Forced verdict logic: override consolidator after max rounds -----
     forced = _apply_forced_verdict(
         consolidated, tracker_file, review_output_file,

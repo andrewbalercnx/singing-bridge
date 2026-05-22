@@ -3,7 +3,7 @@
 //          validation/consumption, dashboard, and authenticated recording access.
 // Role: Proves auth invariants, no-enumeration responses, session revocation,
 //       rate limiting, email-hash fallback, and recording access control.
-// Last updated: Sprint 32D (2026-05-22) -- fragment auth tests; CF-IP boundary tests; POST auth coverage
+// Last updated: Sprint 33 (2026-05-22) -- fix ORDER BY id → attempted_at; router now at /student/login
 
 mod common;
 
@@ -705,7 +705,7 @@ async fn test_login_rate_limit_oversized_cf_connecting_ip_accepted() {
 
     // The peer_ip stored in student_login_attempts must not be the oversized header value.
     let (stored_ip,): (String,) = sqlx::query_as(
-        "SELECT peer_ip FROM student_login_attempts WHERE email = $1 ORDER BY id DESC LIMIT 1",
+        "SELECT peer_ip FROM student_login_attempts WHERE email = $1 ORDER BY attempted_at DESC LIMIT 1",
     )
     .bind(email)
     .fetch_one(&app.state.db)
@@ -738,7 +738,7 @@ async fn test_login_rate_limit_cf_connecting_ip_boundary_accepted() {
         .unwrap();
 
     let (stored_ip,): (String,) = sqlx::query_as(
-        "SELECT peer_ip FROM student_login_attempts WHERE email = $1 ORDER BY id DESC LIMIT 1",
+        "SELECT peer_ip FROM student_login_attempts WHERE email = $1 ORDER BY attempted_at DESC LIMIT 1",
     )
     .bind(email)
     .fetch_one(&app.state.db)
@@ -769,7 +769,7 @@ async fn test_login_rate_limit_cf_connecting_ip_one_over_falls_back() {
         .unwrap();
 
     let (stored_ip,): (String,) = sqlx::query_as(
-        "SELECT peer_ip FROM student_login_attempts WHERE email = $1 ORDER BY id DESC LIMIT 1",
+        "SELECT peer_ip FROM student_login_attempts WHERE email = $1 ORDER BY attempted_at DESC LIMIT 1",
     )
     .bind(email)
     .fetch_one(&app.state.db)

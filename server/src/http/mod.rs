@@ -7,7 +7,7 @@
 //             Cache-Control: no-store. /healthz body is fixed JSON.
 //             /api/dev-blob/* is only compiled and mounted in debug builds + dev mode.
 //             /api/media/:token is public — the token itself is the auth.
-// Last updated: Sprint 32c (2026-05-22) -- add get_teacher_students and post_revoke_student routes
+// Last updated: Sprint 33 (2026-05-22) -- split /student GET+POST into separate routes
 
 pub mod dashboard;
 pub mod health;
@@ -93,8 +93,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/student/invite/:token", get(student_invite::get_invite_claim_page))
         .route("/student/invite", post(student_invite::post_invite_claim))
         // Student portal (sign-in, dashboard, authenticated recording access)
-        .route("/student",
-            get(student_portal::get_student_signin).post(student_portal::post_student_login))
+        .route("/student", get(student_portal::get_student_signin))
+        .route("/student/login", post(student_portal::post_student_login))
         .route("/student/auth",
             get(student_portal::get_student_auth).post(student_portal::post_student_auth))
         .route("/student/dashboard", get(student_portal::get_student_dashboard))

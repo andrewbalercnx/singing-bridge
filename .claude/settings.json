@@ -14,7 +14,9 @@
       "Edit(file_path=Documentation/*)",
       "Write(file_path=PLAN_Sprint*)",
       "Write(file_path=REVIEW_Sprint*)",
-      "Write(file_path=FINDINGS_Sprint*)"
+      "Write(file_path=FINDINGS_Sprint*)",
+      "Edit(file_path=memory/*)",
+      "Write(file_path=memory/*)"
     ]
   },
   "hooks": {

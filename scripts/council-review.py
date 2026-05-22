@@ -569,6 +569,8 @@ def call_claude_cli(
         prompt_file = f.name
 
     claude_bin = shutil.which("claude") or "claude"
+    call_start = time.monotonic()
+    result = None
     try:
         # Sprint 6 R1 #14: use `plan` mode instead of
         # `bypassPermissions`. Reviewers use read-only MCP tools
@@ -585,10 +587,18 @@ def call_claude_cli(
                 capture_output=True, text=True, timeout=timeout,
             )
     except FileNotFoundError:
+        elapsed = time.monotonic() - call_start
+        _append_debug_log(debug_log, label, attempt, platform, model,
+                          "FileNotFoundError", elapsed,
+                          f"Binary not found: {claude_bin}\nPATH: {os.environ.get('PATH', '(unset)')}")
         raise RuntimeError(
             "claude CLI not found. Install from https://claude.ai/download"
         )
     except subprocess.TimeoutExpired:
+        elapsed = time.monotonic() - call_start
+        _append_debug_log(debug_log, label, attempt, platform, model,
+                          "TimeoutExpired", elapsed,
+                          f"Timed out after {timeout:.0f}s with no response")
         raise RuntimeError(f"claude CLI timed out after {timeout:.0f}s")
     finally:
         try:
@@ -596,6 +606,7 @@ def call_claude_cli(
         except OSError:
             pass
 
+    elapsed = time.monotonic() - call_start
     if result.returncode != 0:
         stderr_text = (result.stderr or "")
         stderr_first_line = stderr_text.split("\n")[0][:200]
@@ -605,9 +616,14 @@ def call_claude_cli(
                               "overloaded", "capacity")
         is_rate_limit = any(s in stderr_text.lower() for s in rate_limit_signals)
         tag = " [rate-limit]" if is_rate_limit else ""
+        _append_debug_log(debug_log, label, attempt, platform, model,
+                          f"exit {result.returncode}{tag}", elapsed, stderr_text)
         raise RuntimeError(f"claude CLI exited {result.returncode}{tag}")
     output = result.stdout.strip()
     if not output:
+        _append_debug_log(debug_log, label, attempt, platform, model,
+                          "no output", elapsed,
+                          f"Exit 0 but stdout empty. stderr: {result.stderr or '(none)'}")
         raise RuntimeError("claude CLI produced no output")
     return output
 
@@ -1859,6 +1875,28 @@ For each required change:
 
 _codex_call_index = 0
 _codex_call_lock = None
+_debug_log_lock = None
+
+
+def _append_debug_log(
+    path: "Path | None", label: str, attempt: int,
+    platform: str, model: str, error: str, elapsed: float, detail: str,
+) -> None:
+    """Append a structured failure entry to the round debug log (thread-safe)."""
+    if path is None or _debug_log_lock is None:
+        return
+    ts = time.strftime("%H:%M:%S")
+    entry = (
+        f"\n[{ts}] {label} attempt={attempt+1} platform={platform} model={model}\n"
+        f"  error    : {error}\n"
+        f"  elapsed  : {elapsed:.1f}s\n"
+        f"  detail   :\n"
+        + "\n".join(f"    {line}" for line in detail.splitlines())
+        + "\n"
+    )
+    with _debug_log_lock:
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(entry)
 
 
 def _call_member(
@@ -1867,6 +1905,9 @@ def _call_member(
     max_tokens: int, temperature: float,
     api_keys: dict, timeout: float,
     review_mode: bool = False,
+    debug_log: "Path | None" = None,
+    label: str = "",
+    attempt: int = 0,
 ) -> str:
     """Make a single API call for a council member."""
     api_key = None if platform == "codex" else api_keys.get(api_key_env, "")
@@ -1938,6 +1979,7 @@ def run_council_member(
     expert_index: int = 0,
     retry_delay: float = 5,
     tracker_content: str | None = None,
+    debug_log: "Path | None" = None,
 ) -> tuple[str, str, float]:
     """Run a single council member with retry + fallback. Returns (role, review_text, elapsed_seconds)."""
     global _codex_call_index, _codex_call_lock
@@ -1977,6 +2019,9 @@ def run_council_member(
                 member["max_tokens"], member["temperature"],
                 api_keys, timeout,
                 review_mode=review_mode,
+                debug_log=debug_log,
+                label=member["label"],
+                attempt=attempt,
             )
             elapsed = time.monotonic() - start
             return role, review, elapsed, {}
@@ -2017,6 +2062,9 @@ def run_council_member(
                 member["max_tokens"], member["temperature"],
                 api_keys, timeout,
                 review_mode=review_mode,
+                debug_log=debug_log,
+                label=f"{member['label']}(fallback)",
+                attempt=0,
             )
             elapsed = time.monotonic() - start
             # Succeeded via fallback — surface the primary error in the return
@@ -2798,6 +2846,14 @@ def _run_parallel_council(
     retry_delay = config["council"].get("retry_delay_seconds", 5)
     parallel_timeout = config["council"].get("parallel_timeout_seconds", 180)
 
+    # Create a per-round debug log; written only on failure, always present for post-mortem.
+    debug_log = council_dir / f"debug_R{round_num}.log"
+    debug_log.write_text(
+        f"Council debug log — Sprint {sprint} R{round_num} ({review_type})\n"
+        f"Started: {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
+        f"Members: {', '.join(m['label'] for m in active_members)}\n"
+    )
+
     print(f"  Running {len(active_members)} council members in parallel...")
     council_reviews: dict[str, str] = {}
     member_stats: dict[str, dict] = {}
@@ -2814,6 +2870,7 @@ def _run_parallel_council(
                 expert_index=idx,
                 retry_delay=retry_delay,
                 tracker_content=tracker_content,
+                debug_log=debug_log,
             ): member
             for idx, member in enumerate(active_members)
         }
@@ -3047,7 +3104,7 @@ def _safe_emit_metrics(
 
 
 def main():
-    global _codex_call_index, _codex_call_lock
+    global _codex_call_index, _codex_call_lock, _debug_log_lock
 
     ns = _parse_args(sys.argv[1:])
     review_type = ns.review_type
@@ -3310,6 +3367,7 @@ def main():
     import threading
     _codex_call_index = 0
     _codex_call_lock = threading.Lock()
+    _debug_log_lock = threading.Lock()
 
     council_reviews, successful, member_stats = _run_parallel_council(
         active_members, materials, api_keys,

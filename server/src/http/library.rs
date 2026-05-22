@@ -1,10 +1,10 @@
 // File: server/src/http/library.rs
-// Purpose: Accompaniment library HTTP API — asset CRUD, sidecar pipeline proxy,
-//          and authenticated media token delivery.
+// Purpose: Accompaniment library HTTP API — asset CRUD, DB-backed OMR enqueue,
+//          sidecar pipeline proxy, and authenticated media token delivery.
 // Role: Teacher-authenticated endpoints for library lifecycle management;
 //       public GET /api/media/:token for WAV + page-image delivery.
 // Exports: get_library_page, list_assets, post_asset, get_asset, delete_asset,
-//          post_parts, get_parts_status, post_midi, post_rasterise, post_variant,
+//          post_parts, post_midi, post_rasterise, post_variant,
 //          delete_variant, get_media, recover_pending_score_renders,
 //          post_retry_variant_score
 // Depends: axum, sqlx, blob, sidecar, media_token, uuid, bytes, serde_json
@@ -20,11 +20,12 @@
 //             post_midi: part_indices length capped at 32.
 //             score_render_status lifecycle: pending → rendering → done | failed.
 //             recover_pending_score_renders re-queues stuck variants on startup.
-// Last updated: Sprint 32a (2026-05-21) -- store_asset_blob detects oversized chunked bodies (413 not silent truncation)
+//             post_parts: 422 when asset has no pdf_blob_key; enqueue is idempotent on queued/running; 409 on done.
+// Last updated: Sprint 33 (2026-05-22) -- replace in-memory OMR job with DB-backed queue (enqueue only)
 
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::{
     body::Body,
@@ -40,7 +41,7 @@ use crate::auth::{resolve_teacher_from_cookie, slug::validate};
 use crate::blob::BlobStore;
 use crate::error::{AppError, Result};
 use crate::sidecar::SynthesiseRequest;
-use crate::state::{AppState, OmrJob, OmrJobState};
+use crate::state::AppState;
 
 const PDF_MAGIC: [u8; 4] = [0x25, 0x50, 0x44, 0x46]; // %PDF
 const MIDI_MAGIC: [u8; 4] = [0x4D, 0x54, 0x68, 0x64]; // MThd
@@ -67,6 +68,7 @@ pub(crate) struct AssetSummary {
     has_bar_data: bool,
     variant_count: i64,
     created_at: i64,
+    omr_state: String,
 }
 
 #[derive(Serialize)]
@@ -83,6 +85,22 @@ pub(crate) struct AssetDetail {
     bar_timings: serde_json::Value,
     variants: Vec<VariantView>,
     created_at: i64,
+    // OMR queue fields (Sprint 33)
+    omr_state: String,
+    omr_error: Option<String>,
+    omr_queued_at: Option<String>,
+    omr_started_at: Option<String>,
+    omr_finished_at: Option<String>,
+    queue_position: Option<i64>,
+}
+
+struct OmrFields {
+    omr_state: String,
+    omr_error: Option<String>,
+    omr_queued_at: Option<String>,
+    omr_started_at: Option<String>,
+    omr_finished_at: Option<String>,
+    queue_position: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -154,11 +172,11 @@ pub(crate) async fn list_assets(
     let teacher_id = require_auth(&state, &headers).await?;
     require_slug_owner(&state, teacher_id, &slug).await?;
 
-    let rows: Vec<(i64, String, Option<String>, Option<String>, Option<String>, Option<String>, i64, i64)> =
+    let rows: Vec<(i64, String, Option<String>, Option<String>, Option<String>, Option<String>, i64, i64, String)> =
         sqlx::query_as(
             "SELECT a.id, a.title, a.pdf_blob_key, a.midi_blob_key,
                     a.page_blob_keys_json, a.bar_timings_json, a.created_at,
-                    COALESCE(vc.cnt, 0)
+                    COALESCE(vc.cnt, 0), a.omr_state
              FROM accompaniments a
              LEFT JOIN (
                  SELECT accompaniment_id, COUNT(*) AS cnt
@@ -175,7 +193,7 @@ pub(crate) async fn list_assets(
 
     let summaries: Vec<AssetSummary> = rows
         .into_iter()
-        .map(|(id, title, pdf_key, midi_key, pages_json, timings_json, created_at, variant_count)| {
+        .map(|(id, title, pdf_key, midi_key, pages_json, timings_json, created_at, variant_count, omr_state)| {
             AssetSummary {
                 id,
                 title,
@@ -185,6 +203,7 @@ pub(crate) async fn list_assets(
                 has_bar_data: timings_json.is_some(),
                 variant_count,
                 created_at,
+                omr_state,
             }
         })
         .collect();
@@ -509,11 +528,12 @@ pub(crate) async fn get_asset(
     require_slug_owner(&state, teacher_id, &slug).await?;
     let ttl = Duration::from_secs(state.config.media_token_ttl_secs);
 
-    let row: Option<(i64, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, i64)> =
+    let row: Option<(i64, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, i64, String, Option<String>, Option<time::OffsetDateTime>, Option<time::OffsetDateTime>, Option<time::OffsetDateTime>)> =
         sqlx::query_as(
             "SELECT id, title, pdf_blob_key, midi_blob_key, musicxml_blob_key,
                     page_blob_keys_json, bar_coords_json, bar_timings_json,
-                    score_page_blob_keys_json, parts_json, created_at
+                    score_page_blob_keys_json, parts_json, created_at,
+                    omr_state, omr_error, omr_queued_at, omr_started_at, omr_finished_at
              FROM accompaniments
              WHERE id = $1 AND teacher_id = $2 AND deleted_at IS NULL",
         )
@@ -522,7 +542,7 @@ pub(crate) async fn get_asset(
         .fetch_optional(&state.db)
         .await?;
 
-    let (id, title, pdf_key, midi_key, musicxml_key, pages_json, coords_json, timings_json, score_pages_json, parts_json_opt, created_at) =
+    let (id, title, pdf_key, midi_key, musicxml_key, pages_json, coords_json, timings_json, score_pages_json, parts_json_opt, created_at, omr_state, omr_error, omr_queued_at, omr_started_at, omr_finished_at) =
         row.ok_or(AppError::NotFound)?;
 
     // has_midi: true when OMR has run (musicxml available) OR a raw MIDI was uploaded.
@@ -640,6 +660,10 @@ pub(crate) async fn get_asset(
         .and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or(serde_json::Value::Array(vec![]));
 
+    let omr_fields = map_omr_fields(
+        id, &omr_state, omr_error, omr_queued_at, omr_started_at, omr_finished_at, &state.db,
+    ).await?;
+
     Ok((
         StatusCode::OK,
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
@@ -656,9 +680,54 @@ pub(crate) async fn get_asset(
             bar_timings,
             variants,
             created_at,
+            omr_state: omr_fields.omr_state,
+            omr_error: omr_fields.omr_error,
+            omr_queued_at: omr_fields.omr_queued_at,
+            omr_started_at: omr_fields.omr_started_at,
+            omr_finished_at: omr_fields.omr_finished_at,
+            queue_position: omr_fields.queue_position,
         }),
     )
         .into_response())
+}
+
+async fn map_omr_fields(
+    asset_id: i64,
+    omr_state: &str,
+    omr_error: Option<String>,
+    omr_queued_at: Option<time::OffsetDateTime>,
+    omr_started_at: Option<time::OffsetDateTime>,
+    omr_finished_at: Option<time::OffsetDateTime>,
+    db: &sqlx::PgPool,
+) -> Result<OmrFields> {
+    let fmt = |dt: Option<time::OffsetDateTime>| {
+        dt.map(|t| t.format(&time::format_description::well_known::Rfc3339).unwrap_or_default())
+    };
+    let queue_position: Option<i64> = if omr_state == "queued" {
+        let pos: Option<(Option<i64>,)> = sqlx::query_as(
+            "SELECT CASE WHEN a.omr_state = 'queued' THEN (
+                SELECT COUNT(*) FROM accompaniments AS q
+                 WHERE q.omr_state = 'queued'
+                   AND q.deleted_at IS NULL
+                   AND (q.omr_queued_at, q.id) <= (a.omr_queued_at, a.id)
+             ) ELSE NULL END
+               FROM accompaniments a WHERE id = $1",
+        )
+        .bind(asset_id)
+        .fetch_optional(db)
+        .await?;
+        pos.and_then(|(p,)| p)
+    } else {
+        None
+    };
+    Ok(OmrFields {
+        omr_state: omr_state.to_string(),
+        omr_error,
+        omr_queued_at: fmt(omr_queued_at),
+        omr_started_at: fmt(omr_started_at),
+        omr_finished_at: fmt(omr_finished_at),
+        queue_position,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -728,12 +797,12 @@ pub(crate) async fn delete_asset(
 }
 
 // ---------------------------------------------------------------------------
-// List parts (OMR + sidecar /list-parts)
+// Enqueue OMR (DB-backed queue — Sprint 33)
 // ---------------------------------------------------------------------------
 
 /// POST /teach/:slug/library/assets/:id/parts
-/// Submits an async OMR job. Returns 202 immediately with a poll URL.
-/// The browser polls GET .../parts/:job_id until done (200) or failed (422).
+/// Enqueues an OMR job. Returns 202 when newly queued, 200 when already queued/running
+/// (idempotent), or 409 when already done. Asset must have a pdf_blob_key (422 otherwise).
 pub(crate) async fn post_parts(
     State(state): State<Arc<AppState>>,
     Path((slug, asset_id)): Path<(String, i64)>,
@@ -741,168 +810,80 @@ pub(crate) async fn post_parts(
 ) -> Result<Response> {
     let teacher_id = require_auth(&state, &headers).await?;
     require_slug_owner(&state, teacher_id, &slug).await?;
-    // Validate PDF exists synchronously — returns 400 for WAV/MIDI-only assets
-    // rather than accepting a job that will immediately fail in the background.
+
+    // Validate PDF presence before enqueueing (422 for assets with no PDF).
     require_pdf_key(&state, asset_id, teacher_id).await?;
 
-    let job_id = uuid::Uuid::new_v4();
-    state.omr_jobs.insert(job_id, OmrJob {
-        teacher_id,
-        asset_id,
-        state: OmrJobState::Running,
-        created_at: Instant::now(),
-    });
-
-    let state2 = Arc::clone(&state);
-    tokio::spawn(async move {
-        let result = run_omr_job(&state2, asset_id, teacher_id).await;
-        if let Some(mut entry) = state2.omr_jobs.get_mut(&job_id) {
-            entry.state = match result {
-                Ok(parts) => OmrJobState::Done(parts),
-                Err(e) => {
-                    tracing::error!(asset_id, error = %e, "omr_job failed");
-                    OmrJobState::Failed(e.to_string())
-                }
-            };
-        }
-    });
-
-    let poll_url = format!("/teach/{slug}/library/assets/{asset_id}/parts/{job_id}");
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(serde_json::json!({"job_id": job_id.to_string(), "poll_url": poll_url})),
-    ).into_response())
-}
-
-/// GET /teach/:slug/library/assets/:id/parts/:job_id
-/// Returns 202 (pending), 200 (done + parts array), or 422 (failed).
-pub(crate) async fn get_parts_status(
-    State(state): State<Arc<AppState>>,
-    Path((slug, asset_id, job_id_str)): Path<(String, i64, String)>,
-    headers: HeaderMap,
-) -> Result<Response> {
-    let teacher_id = require_auth(&state, &headers).await?;
-    require_slug_owner(&state, teacher_id, &slug).await?;
-
-    let job_id = uuid::Uuid::parse_str(&job_id_str).map_err(|_| AppError::NotFound)?;
-
-    enum Outcome {
-        Running,
-        Done(Vec<crate::sidecar::PartInfo>),
-        Failed(String),
-    }
-    let outcome = {
-        let entry = state.omr_jobs.get(&job_id).ok_or(AppError::NotFound)?;
-        if entry.teacher_id != teacher_id || entry.asset_id != asset_id {
-            return Err(AppError::NotFound);
-        }
-        match &entry.state {
-            OmrJobState::Running => Outcome::Running,
-            OmrJobState::Done(parts) => Outcome::Done(parts.clone()),
-            OmrJobState::Failed(msg) => Outcome::Failed(msg.clone()),
-        }
-    };
-
-    match outcome {
-        Outcome::Running => Ok((
-            StatusCode::ACCEPTED,
-            Json(serde_json::json!({"status": "pending"})),
-        ).into_response()),
-        Outcome::Done(parts) => {
-            state.omr_jobs.remove(&job_id);
-            Ok(Json(serde_json::json!({"status": "done", "parts": parts})).into_response())
-        }
-        Outcome::Failed(msg) => {
-            state.omr_jobs.remove(&job_id);
-            Ok((
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(serde_json::json!({"status": "failed", "message": msg})),
-            ).into_response())
-        }
-    }
-}
-
-async fn run_omr_job(
-    state: &AppState,
-    asset_id: i64,
-    teacher_id: i64,
-) -> crate::error::Result<Vec<crate::sidecar::PartInfo>> {
-    let pdf_key = require_pdf_key(state, asset_id, teacher_id).await?;
-    tracing::info!(asset_id, pdf_key, "omr_job: fetching pdf from blob");
-    let pdf = state
-        .blob
-        .get_bytes(&pdf_key)
-        .await
-        .map_err(|_| AppError::Internal("pdf blob read".into()))?;
-
-    tracing::info!(asset_id, pdf_bytes = pdf.len(), "omr_job: calling sidecar omr");
-    let omr = state.sidecar.omr(pdf).await?;
-    tracing::info!(asset_id, parts = omr.parts.len(), "omr_job: omr complete");
-
-    // Store MusicXML to blob so post_midi can skip re-running Audiveris.
-    let xml_key = format!("{}.musicxml", uuid::Uuid::new_v4());
-    state
-        .blob
-        .put(&xml_key, Box::pin(std::io::Cursor::new(omr.musicxml.to_vec())))
-        .await
-        .map_err(|e| AppError::Internal(e.to_string().into()))?;
-
-    // Store bar_coords now so post_rasterise only needs to rasterise the PDF.
-    let coords_json = if !omr.bar_coords.is_empty() {
-        let j = serde_json::to_string(&omr.bar_coords)
-            .map_err(|_| AppError::Internal("coords json".into()))?;
-        if j.len() <= BAR_COORDS_LIMIT { Some(j) } else { None }
-    } else {
-        None
-    };
-
-    // Delete any previous MusicXML blob (re-running OMR replaces it).
-    let old_xml: Option<(Option<String>,)> = sqlx::query_as(
-        "SELECT musicxml_blob_key FROM accompaniments WHERE id = $1 AND teacher_id = $2",
+    // Atomic enqueue: only transitions not_started or failed → queued.
+    let updated: Option<(i64,)> = sqlx::query_as(
+        "UPDATE accompaniments
+            SET omr_state    = 'queued',
+                omr_queued_at = NOW(),
+                omr_error     = NULL
+          WHERE id = $1
+            AND teacher_id = $2
+            AND deleted_at IS NULL
+            AND omr_state IN ('not_started', 'failed')
+        RETURNING id",
     )
     .bind(asset_id)
     .bind(teacher_id)
     .fetch_optional(&state.db)
     .await?;
-    if let Some((Some(old),)) = old_xml {
-        let _ = state.blob.delete(&old).await;
+
+    if updated.is_some() {
+        // Row just enqueued — compute queue position.
+        let pos = queue_position(&state.db, asset_id).await?;
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({ "omr_state": "queued", "queue_position": pos })),
+        ).into_response());
     }
 
-    // Serialize parts list so get_asset can return it without re-running OMR.
-    let parts_json = serde_json::to_string(&omr.parts)
-        .map_err(|_| AppError::Internal("parts json".into()))?;
+    // Zero rows updated — row is already queued, running, or done (or 404).
+    let row: Option<(String, Option<i64>)> = sqlx::query_as(
+        "SELECT omr_state,
+                CASE WHEN omr_state = 'queued' THEN (
+                    SELECT COUNT(*) FROM accompaniments AS q
+                     WHERE q.omr_state = 'queued'
+                       AND q.deleted_at IS NULL
+                       AND (q.omr_queued_at, q.id) <= (a.omr_queued_at, a.id)
+                ) ELSE NULL END
+           FROM accompaniments a
+          WHERE id = $1 AND teacher_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(asset_id)
+    .bind(teacher_id)
+    .fetch_optional(&state.db)
+    .await?;
 
-    let update = if let Some(ref cj) = coords_json {
-        sqlx::query(
-            "UPDATE accompaniments SET musicxml_blob_key = $1, bar_coords_json = $2, parts_json = $3
-             WHERE id = $4 AND teacher_id = $5 AND deleted_at IS NULL",
-        )
-        .bind(&xml_key)
-        .bind(cj)
-        .bind(&parts_json)
-        .bind(asset_id)
-        .bind(teacher_id)
-        .execute(&state.db)
-        .await
-    } else {
-        sqlx::query(
-            "UPDATE accompaniments SET musicxml_blob_key = $1, parts_json = $2
-             WHERE id = $3 AND teacher_id = $4 AND deleted_at IS NULL",
-        )
-        .bind(&xml_key)
-        .bind(&parts_json)
-        .bind(asset_id)
-        .bind(teacher_id)
-        .execute(&state.db)
-        .await
-    };
-
-    if let Err(e) = update {
-        let _ = state.blob.delete(&xml_key).await;
-        return Err(AppError::Sqlx(e));
+    match row {
+        None => Err(AppError::NotFound),
+        Some((ref s, _)) if s == "done" => Ok((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "omr_state": "done" })),
+        ).into_response()),
+        Some((state_str, pos)) => Ok((
+            StatusCode::OK,
+            Json(serde_json::json!({ "omr_state": state_str, "queue_position": pos })),
+        ).into_response()),
     }
+}
 
-    Ok(omr.parts)
+async fn queue_position(db: &sqlx::PgPool, asset_id: i64) -> Result<Option<i64>> {
+    let pos: Option<(Option<i64>,)> = sqlx::query_as(
+        "SELECT CASE WHEN a.omr_state = 'queued' THEN (
+            SELECT COUNT(*) FROM accompaniments AS q
+             WHERE q.omr_state = 'queued'
+               AND q.deleted_at IS NULL
+               AND (q.omr_queued_at, q.id) <= (a.omr_queued_at, a.id)
+         ) ELSE NULL END
+           FROM accompaniments a WHERE id = $1",
+    )
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(pos.and_then(|(p,)| p))
 }
 
 // ---------------------------------------------------------------------------

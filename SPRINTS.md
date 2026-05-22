@@ -1185,4 +1185,4 @@ Two problems are fixed together because they share the same root: job state live
 - Push-based updates (SSE/WebSocket) — 3 s poll adequate at current scale.
 - Batch enqueue.
 
-**Status:** PENDING
+**Status:** COMPLETE

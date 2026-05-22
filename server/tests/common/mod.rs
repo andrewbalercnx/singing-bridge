@@ -2,7 +2,7 @@
 // Purpose: Shared test harness — spawn_app, dev-mail reader, WS client, TestOpts config overrides.
 // Role: Keep integration-test bodies short and behaviour-focused. TestOpts allows per-test config
 //       overrides (e.g. accomp_upload_max_bytes) without spawning a full production config.
-// Last updated: Sprint 32a (2026-05-21) -- create_student_account, issue_student_invite, open_ws_as_student helpers
+// Last updated: Sprint 33 (2026-05-22) -- seed_omr_state, run_one_worker_tick helpers; omr_poll_interval_ms/omr_running_timeout_ms config overrides
 
 #![allow(dead_code)]
 
@@ -122,6 +122,10 @@ pub struct TestOpts {
     /// Use a small value in tests that need to exercise the size-limit gate without
     /// actually sending large bodies.
     pub accomp_upload_max_bytes: Option<u64>,
+    /// Override OMR worker poll interval (ms). Default 5 ms in tests that need worker to tick fast.
+    pub omr_poll_interval_ms: Option<u64>,
+    /// Override OMR reaper timeout (ms). Default 200 ms in reaper boundary tests.
+    pub omr_running_timeout_ms: Option<u64>,
 }
 
 impl Default for TestOpts {
@@ -141,6 +145,8 @@ impl Default for TestOpts {
             test_peer_script: Some("echo".to_string()),
             test_peer: None,
             accomp_upload_max_bytes: None,
+            omr_poll_interval_ms: None,
+            omr_running_timeout_ms: None,
         }
     }
 }
@@ -318,6 +324,12 @@ pub async fn spawn_app_with(opts: TestOpts) -> TestApp {
     if let Some(cap) = opts.accomp_upload_max_bytes {
         config.accomp_upload_max_bytes = cap;
     }
+    if let Some(ms) = opts.omr_poll_interval_ms {
+        config.omr_poll_interval_ms = ms;
+    }
+    if let Some(ms) = opts.omr_running_timeout_ms {
+        config.omr_running_timeout_ms = ms;
+    }
 
     let pool = init_pool(&db_url).await.unwrap();
     let mailer: Arc<dyn Mailer> = Arc::new(DevMailer::new(&config.dev_mail_dir).await.unwrap());
@@ -348,7 +360,7 @@ pub async fn spawn_app_with(opts: TestOpts) -> TestApp {
         blob,
         sidecar,
         media_tokens,
-        omr_jobs: DashMap::new(),
+        omr_worker_handle: std::sync::OnceLock::new(),
         rooms: DashMap::new(),
         active_rooms: std::sync::atomic::AtomicUsize::new(0),
         shutdown: shutdown.clone(),
@@ -583,6 +595,58 @@ impl TestApp {
         }
         let (ws, _resp) = tokio_tungstenite::connect_async(req).await.unwrap();
         ws
+    }
+
+    /// Seed an accompaniment row's OMR state directly via SQL (bypasses HTTP for unit-test clarity).
+    /// `queued_at_offset_ms` shifts omr_queued_at relative to NOW() (negative = in the past).
+    pub async fn seed_omr_state(
+        &self,
+        asset_id: i64,
+        state: &str,
+        queued_at_offset_ms: i64,
+    ) {
+        let now = ::time::OffsetDateTime::now_utc();
+        let queued_at = now + ::time::Duration::milliseconds(queued_at_offset_ms);
+        match state {
+            "queued" => {
+                sqlx::query(
+                    "UPDATE accompaniments SET omr_state = 'queued', omr_queued_at = $1, omr_error = NULL WHERE id = $2",
+                )
+                .bind(queued_at)
+                .bind(asset_id)
+                .execute(&self.state.db)
+                .await
+                .expect("seed_omr_state: queued");
+            }
+            "running" => {
+                sqlx::query(
+                    "UPDATE accompaniments SET omr_state = 'running', omr_started_at = $1 WHERE id = $2",
+                )
+                .bind(now + ::time::Duration::milliseconds(queued_at_offset_ms))
+                .bind(asset_id)
+                .execute(&self.state.db)
+                .await
+                .expect("seed_omr_state: running");
+            }
+            "failed" => {
+                sqlx::query(
+                    "UPDATE accompaniments SET omr_state = 'failed', omr_finished_at = NOW(), omr_error = 'seeded failure' WHERE id = $1",
+                )
+                .bind(asset_id)
+                .execute(&self.state.db)
+                .await
+                .expect("seed_omr_state: failed");
+            }
+            other => panic!("seed_omr_state: unsupported state '{other}'"),
+        }
+    }
+
+    /// Run exactly one OMR worker tick against the live test DB.
+    /// Use in place of spawning the worker loop to avoid timing-dependent tests.
+    pub async fn run_one_worker_tick(&self) {
+        singing_bridge_server::omr_worker::tick_once(&self.state)
+            .await
+            .expect("tick_once");
     }
 
     /// Full teardown: stop the server, close the pool, and drop the per-test database.

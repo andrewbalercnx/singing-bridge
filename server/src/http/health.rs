@@ -1,6 +1,6 @@
 // File: server/src/http/health.rs
 // Purpose: GET /healthz — liveness probe. Returns 200 with server sha, db reachability,
-//          blob store write/read round-trip, and sidecar component health.
+//          blob store write/read round-trip, sidecar component health, and OMR worker liveness.
 // Role: Single health endpoint for the load balancer, CI verify step, and ops dashboards.
 // Exports: get_healthz
 // Depends: axum, AppState, sidecar::SidecarClient, blob::BlobStore
@@ -9,8 +9,9 @@
 //             Sidecar probe uses a 5 s timeout; unreachable → {"status":"unreachable"}.
 //             DB ping uses sqlx SELECT 1; failure → {"status":"error","detail":"..."}.
 //             Blob probe writes 4 bytes under a fixed health-check key, reads back, deletes.
-//             Overall status is "ok" only when db, blob, and sidecar are all ok.
-// Last updated: Sprint 21 (2026-04-26) -- add blob store health probe; status degraded when any subsystem fails
+//             omr_worker: "ok" when handle is set and is_finished()=false; "dead" when finished; omitted when OnceLock unset.
+//             Overall status is "ok" only when db, blob, sidecar, and omr_worker (if present) are all ok.
+// Last updated: Sprint 33 (2026-05-22) -- add omr_worker liveness field
 
 use std::io::Cursor;
 use std::pin::Pin;
@@ -44,18 +45,28 @@ pub async fn get_healthz(State(state): State<Arc<AppState>>) -> Response {
         probe_sidecar(&state),
     );
 
+    let omr_worker_status = state.omr_worker_handle.get().map(|h| {
+        if h.is_finished() { "dead" } else { "ok" }
+    });
+
     let all_ok = db_health["status"] == "ok"
         && blob_health["status"] == "ok"
-        && sidecar_health["status"] == "ok";
+        && sidecar_health["status"] == "ok"
+        && omr_worker_status != Some("dead");
 
-    let body = json!({
+    let status_code = if all_ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
+
+    let mut body = json!({
         "status": if all_ok { "ok" } else { "degraded" },
         "sha": GIT_SHA,
         "db": db_health,
         "blob": blob_health,
         "sidecar": sidecar_health,
     });
-    (StatusCode::OK, body.to_string()).into_response()
+    if let Some(s) = omr_worker_status {
+        body["omr_worker"] = json!(s);
+    }
+    (status_code, body.to_string()).into_response()
 }
 
 async fn probe_db(state: &AppState) -> Value {

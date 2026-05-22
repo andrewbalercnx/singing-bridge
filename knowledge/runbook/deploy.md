@@ -104,6 +104,8 @@ Trigger the `Deploy to Azure` workflow dispatch from GitHub Actions.
 The workflow builds the image, pushes to ACR, updates the Container App,
 and verifies `/healthz`.
 
+**Sprint 33 migration note:** Migration `0017_omr_state.sql` runs via `SB_MIGRATE_URL` on startup. The migration adds `omr_state` columns to `accompaniments` and backfills `omr_state='done'` for rows with `musicxml_blob_key IS NOT NULL`. The old `GET …/parts/:job_id` poll endpoint is removed — any in-flight OMR jobs at deploy time will be orphaned and must be re-queued. No data is lost: the PDF blob remains on the asset row.
+
 ## NFS Migration / Cutover (Sprint 16 one-time procedure)
 
 The Container App Environment (CAE) does not support adding VNet integration

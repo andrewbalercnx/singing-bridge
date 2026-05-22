@@ -99,6 +99,9 @@ pub struct Config {
     // Accompaniment
     pub accomp_upload_max_bytes: u64,
     pub media_token_ttl_secs: u64,
+    // OMR worker
+    pub omr_poll_interval_ms: u64,
+    pub omr_running_timeout_ms: u64,
     // Test-peer bot (debug builds only; rejected by validate_prod_config)
     pub test_peer: bool,
     pub test_peer_script: Option<String>,
@@ -153,6 +156,8 @@ impl Config {
             sidecar_host_allowlist: vec![],
             accomp_upload_max_bytes: DEFAULT_ACCOMP_UPLOAD_MAX_BYTES,
             media_token_ttl_secs: 3600,
+            omr_poll_interval_ms: 2000,
+            omr_running_timeout_ms: 1_800_000,
             test_peer: true,
             test_peer_script: None,
             synthetic_peer_secret: None,
@@ -301,6 +306,14 @@ impl Config {
                 .unwrap_or_else(|_| "3600".into())
                 .parse()
                 .map_err(|e| ConfigError::Invalid("SB_MEDIA_TOKEN_TTL_SECS", format!("{e}")))?,
+            omr_poll_interval_ms: std::env::var("SB_OMR_POLL_INTERVAL_MS")
+                .unwrap_or_else(|_| "2000".into())
+                .parse()
+                .map_err(|e| ConfigError::Invalid("SB_OMR_POLL_INTERVAL_MS", format!("{e}")))?,
+            omr_running_timeout_ms: std::env::var("SB_OMR_RUNNING_TIMEOUT_MS")
+                .unwrap_or_else(|_| "1800000".into())
+                .parse()
+                .map_err(|e| ConfigError::Invalid("SB_OMR_RUNNING_TIMEOUT_MS", format!("{e}")))?,
             test_peer: std::env::var("SB_TEST_PEER").map(|v| v == "true").unwrap_or(false),
             test_peer_script: std::env::var("SB_TEST_PEER_SCRIPT").ok(),
             synthetic_peer_secret: std::env::var("SB_SYNTHETIC_PEER_SECRET").ok(),

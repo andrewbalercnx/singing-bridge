@@ -83,88 +83,90 @@
   }
 
   // ---------------------------------------------------------------------------
-  // OMR job persistence across page navigations (localStorage)
+  // OMR list polling (DB-backed queue — state is in DB, not localStorage)
   // ---------------------------------------------------------------------------
 
-  function _omrKey(assetId) { return 'sb-omr:' + assetId; }
+  var _listPollTimer = null;
+  var _listPollBase = null;
+  var _listPollEl = null;
+  var _listPollEmptyEl = null;
+  var _listPollErrorEl = null;
+  var _listPollBannerEl = null;
 
-  function _saveOmrJob(assetId, pollUrl) {
-    try { localStorage.setItem(_omrKey(assetId), pollUrl); } catch (_) {}
+  function startListPolling(base, listEl, emptyEl, errorEl, bannerEl) {
+    if (_listPollTimer !== null) return;
+    _listPollBase = base;
+    _listPollEl = listEl;
+    _listPollEmptyEl = emptyEl;
+    _listPollErrorEl = errorEl;
+    _listPollBannerEl = bannerEl;
+    _listPollTimer = setInterval(function () {
+      _refreshOmrSlots();
+    }, 5000);
   }
 
-  function _clearOmrJob(assetId) {
-    try { localStorage.removeItem(_omrKey(assetId)); } catch (_) {}
+  function stopListPolling() {
+    if (_listPollTimer !== null) {
+      clearInterval(_listPollTimer);
+      _listPollTimer = null;
+    }
   }
 
-  function _pendingOmrJobs() {
-    var jobs = [];
-    try {
-      for (var i = 0; i < localStorage.length; i++) {
-        var k = localStorage.key(i);
-        if (k && k.slice(0, 7) === 'sb-omr:') {
-          var url = localStorage.getItem(k);
-          if (url) jobs.push({ assetId: k.slice(7), pollUrl: url });
-        }
-      }
-    } catch (_) {}
-    return jobs;
-  }
-
-  function restoreOmrJobs(listEl, base, bannerEl) {
-    _pendingOmrJobs().forEach(function (job) {
-      var assetId = Number(job.assetId);
-      var row = listEl.querySelector('[data-id="' + assetId + '"]');
-      if (!row) { _clearOmrJob(assetId); return; }
-      var badge = document.createElement('span');
-      badge.className = 'omr-running-badge';
-      badge.textContent = 'OMR running…';
-      var hdr = row.querySelector('.asset-header');
-      if (hdr) hdr.appendChild(badge);
-      _pollOmrRestore(job.pollUrl, assetId, badge, listEl, base, bannerEl);
-    });
-  }
-
-  function _pollOmrRestore(pollUrl, assetId, badge, listEl, base, bannerEl) {
-    fetch(pollUrl)
-      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, status: r.status, data: d }; }); })
+  function _refreshOmrSlots() {
+    if (!_listPollBase || !_listPollEl) { stopListPolling(); return; }
+    fetch(_listPollBase)
+      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
       .then(function (res) {
-        if (res.status === 202) {
-          setTimeout(function () { _pollOmrRestore(pollUrl, assetId, badge, listEl, base, bannerEl); }, 3000);
-          return;
-        }
-        _clearOmrJob(assetId);
-        if (badge && badge.parentNode) badge.parentNode.removeChild(badge);
-        var row = listEl.querySelector('[data-id="' + assetId + '"]');
-        if (!res.ok) {
-          if (res.status !== 404 && row) {
-            var hdr = row.querySelector('.asset-header');
-            if (hdr) {
-              var err = document.createElement('span');
-              err.className = 'omr-running-badge omr-running-badge--error';
-              err.textContent = 'OMR failed — expand to retry';
-              hdr.appendChild(err);
+        if (!res.ok) return;
+        var hasActive = false;
+        res.data.forEach(function (asset) {
+          var slot = _listPollEl.querySelector('[data-omr-id="' + asset.id + '"]');
+          if (slot) updateOmrSlot(slot, asset);
+          if (asset.omr_state === 'queued' || asset.omr_state === 'running') hasActive = true;
+          // If job just finished and the row is expanded, refresh the detail.
+          if (asset.omr_state === 'done') {
+            var row = _listPollEl.querySelector('[data-id="' + asset.id + '"]');
+            if (row) {
+              var expandBtn = row.querySelector('.asset-expand-btn');
+              if (expandBtn && expandBtn.getAttribute('aria-expanded') === 'true') {
+                var detailEl = row.querySelector('.asset-detail');
+                if (detailEl && detailEl.querySelector('.omr-queued-msg')) {
+                  // Was queued/running when expanded — refresh.
+                  detailEl.textContent = '';
+                  expandAsset(asset.id, detailEl, expandBtn, _listPollBase, _listPollBannerEl);
+                }
+              }
             }
           }
-          return;
-        }
-        // Done: auto-expand the card so the teacher sees the result.
-        if (!row) return;
-        var expandBtn = row.querySelector('.asset-expand-btn');
-        if (expandBtn && expandBtn.getAttribute('aria-expanded') === 'false') expandBtn.click();
-        var parts = res.data.parts || [];
-        setTimeout(function () {
-          var variantListEl = row.querySelector('.variant-list');
-          var dummyStatus = document.createElement('span');
-          if (variantListEl) {
-            rasterise(assetId, dummyStatus, base, bannerEl, function () {});
-            if (parts.length > 0) openSynthModal(assetId, parts, false, variantListEl, null, base, bannerEl, null);
-            else dummyStatus.textContent = 'No voices detected — re-run OMR.';
-          }
-        }, 600);
+        });
+        if (!hasActive) stopListPolling();
       })
-      .catch(function () {
-        setTimeout(function () { _pollOmrRestore(pollUrl, assetId, badge, listEl, base, bannerEl); }, 5000);
-      });
+      .catch(function () { /* network hiccup — keep polling */ });
+  }
+
+  // Render an OMR status badge in the asset list header (XSS-safe via textContent).
+  function renderOmrSlot(asset) {
+    var el = document.createElement('span');
+    el.className = 'omr-status-slot';
+    el.setAttribute('data-omr-id', String(asset.id));
+    updateOmrSlot(el, asset);
+    return el;
+  }
+
+  function updateOmrSlot(el, asset) {
+    if (asset.omr_state === 'queued') {
+      el.className = 'omr-status-slot omr-status-slot--queued';
+      el.textContent = 'OMR queued';
+    } else if (asset.omr_state === 'running') {
+      el.className = 'omr-status-slot omr-status-slot--running';
+      el.textContent = 'OMR running…';
+    } else if (asset.omr_state === 'failed') {
+      el.className = 'omr-status-slot omr-status-slot--failed';
+      el.textContent = 'OMR failed — expand to retry';
+    } else {
+      el.className = 'omr-status-slot';
+      el.textContent = '';
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -182,10 +184,12 @@
         }
         listEl.replaceChildren();
         emptyEl.hidden = res.data.length > 0;
+        var hasActive = false;
         res.data.forEach(function (asset) {
           listEl.appendChild(renderSummary(asset, base, bannerEl));
+          if (asset.omr_state === 'queued' || asset.omr_state === 'running') hasActive = true;
         });
-        restoreOmrJobs(listEl, base, bannerEl);
+        if (hasActive) startListPolling(base, listEl, emptyEl, errorEl, bannerEl);
       })
       .catch(function (err) {
         errorEl.hidden = false;
@@ -245,8 +249,10 @@
       confirmDelete(asset.id, asset.title, li, base, globalThis.confirm, globalThis.alert);
     });
 
+    var omrSlot = renderOmrSlot(asset);
     header.appendChild(expandBtn);
     header.appendChild(meta);
+    header.appendChild(omrSlot);
     header.appendChild(deleteBtn);
     li.appendChild(header);
     li.appendChild(detailEl);
@@ -267,7 +273,7 @@
   // Asset detail (expand)
   // ---------------------------------------------------------------------------
 
-  function buildOmrSection(id, variantListEl, base, bannerEl, onRasterised, makeViewFn) {
+  function buildOmrSection(id, omrState, variantListEl, base, bannerEl, onRasterised, makeViewFn) {
     var statusEl = document.createElement('p');
     statusEl.className = 'omr-status';
     statusEl.setAttribute('aria-live', 'polite');
@@ -278,17 +284,27 @@
     var omrBtn = document.createElement('button');
     omrBtn.type = 'button';
     omrBtn.className = 'omr-btn';
-    omrBtn.textContent = 'Run OMR';
+
+    if (omrState === 'queued') {
+      omrBtn.textContent = 'OMR queued\u2026';
+      omrBtn.disabled = true;
+      section.classList.add('omr-queued-msg');
+    } else if (omrState === 'running') {
+      omrBtn.textContent = 'OMR running\u2026';
+      omrBtn.disabled = true;
+      section.classList.add('omr-queued-msg');
+    } else {
+      omrBtn.textContent = omrState === 'failed' ? 'Retry OMR' : 'Run OMR';
+      omrBtn.addEventListener('click', function () {
+        omrBtn.disabled = true;
+        omrBtn.textContent = 'Queueing\u2026';
+        runOmr(id, omrBtn, statusEl, variantListEl, base, bannerEl, onRasterised, makeViewFn);
+      });
+    }
 
     var partPickerEl = document.createElement('div');
     partPickerEl.className = 'part-picker';
     partPickerEl.hidden = true;
-
-    omrBtn.addEventListener('click', function () {
-      omrBtn.disabled = true;
-      omrBtn.textContent = 'Running\u2026';
-      runOmr(id, partPickerEl, omrBtn, statusEl, variantListEl, base, bannerEl, onRasterised, makeViewFn);
-    });
 
     section.appendChild(omrBtn);
     section.appendChild(partPickerEl);
@@ -356,7 +372,7 @@
 
         if (detail.has_pdf) {
           // Wrap rasterise so we can reveal the score button and update _detail on completion.
-          var omrSection = buildOmrSection(id, variantListEl, base, bannerEl, function onRasterised(freshDetail) {
+          var omrSection = buildOmrSection(id, detail.omr_state || 'not_started', variantListEl, base, bannerEl, function onRasterised(freshDetail) {
             _detail = freshDetail;
             assetScoreBtn.hidden = false;
             // Update all variant-row score buttons (token URLs are now valid).
@@ -438,60 +454,38 @@
   }
 
   // ---------------------------------------------------------------------------
-  // OMR flow
+  // OMR flow (DB-backed queue)
   // ---------------------------------------------------------------------------
 
-  function runOmr(assetId, partPickerEl, omrBtn, statusEl, variantListEl, base, bannerEl, onRasterised, makeViewFn) {
+  function runOmr(assetId, omrBtn, statusEl, variantListEl, base, bannerEl, onRasterised, makeViewFn) {
     fetch(base + '/' + assetId + '/parts', { method: 'POST' })
       .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, status: r.status, data: d }; }); })
       .then(function (res) {
-        if (!res.ok || res.status !== 202) {
+        if (res.status === 409) {
+          // Already done \u2014 should not normally happen from the UI, but handle gracefully.
+          omrBtn.textContent = 'Already done';
+          return;
+        }
+        if (!res.ok) {
           omrBtn.disabled = false;
           omrBtn.textContent = 'Run OMR';
           if (res.status === 503) show503Banner(bannerEl, res.data);
-          statusEl.textContent = (res.data && res.data.message) || 'OMR failed';
+          statusEl.textContent = (res.data && res.data.message) || 'OMR enqueue failed';
           return;
         }
-        statusEl.textContent = 'OMR running\u2026';
-        _saveOmrJob(assetId, res.data.poll_url);
-        pollOmrJob(res.data.poll_url, assetId, partPickerEl, omrBtn, statusEl, variantListEl, base, bannerEl, onRasterised, makeViewFn);
+        // 200 (already queued/running) or 202 (newly queued).
+        omrBtn.textContent = 'OMR queued\u2026';
+        omrBtn.disabled = true;
+        // Update the list-row slot immediately (XSS-safe via textContent in updateOmrSlot).
+        var row = document.querySelector('[data-id="' + assetId + '"]');
+        if (row) {
+          var slot = row.querySelector('[data-omr-id="' + assetId + '"]');
+          if (slot) updateOmrSlot(slot, { omr_state: res.data.omr_state || 'queued' });
+        }
+        // Start list polling to detect completion.
+        if (_listPollBase) startListPolling(_listPollBase, _listPollEl, _listPollEmptyEl, _listPollErrorEl, _listPollBannerEl);
       })
       .catch(function (err) {
-        omrBtn.disabled = false;
-        omrBtn.textContent = 'Run OMR';
-        statusEl.textContent = 'OMR failed: ' + err.message;
-      });
-  }
-
-  function pollOmrJob(pollUrl, assetId, partPickerEl, omrBtn, statusEl, variantListEl, base, bannerEl, onRasterised, makeViewFn) {
-    fetch(pollUrl)
-      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, status: r.status, data: d }; }); })
-      .then(function (res) {
-        if (res.status === 202) {
-          setTimeout(function () {
-            pollOmrJob(pollUrl, assetId, partPickerEl, omrBtn, statusEl, variantListEl, base, bannerEl, onRasterised, makeViewFn);
-          }, 3000);
-          return;
-        }
-        _clearOmrJob(assetId);
-        omrBtn.disabled = false;
-        omrBtn.textContent = 'Run OMR';
-        if (!res.ok) {
-          if (res.status === 503) show503Banner(bannerEl, res.data);
-          statusEl.textContent = (res.data && res.data.message) || 'OMR failed';
-          return;
-        }
-        var parts = res.data.parts || [];
-        partPickerEl.hidden = true; // part picker no longer needed; modal handles voice selection
-        rasterise(assetId, statusEl, base, bannerEl, onRasterised);
-        if (parts.length > 0) {
-          openSynthModal(assetId, parts, false, variantListEl, null, base, bannerEl, makeViewFn);
-        } else {
-          statusEl.textContent = 'No voices detected \u2014 re-run OMR.';
-        }
-      })
-      .catch(function (err) {
-        _clearOmrJob(assetId);
         omrBtn.disabled = false;
         omrBtn.textContent = 'Run OMR';
         statusEl.textContent = 'OMR failed: ' + err.message;
@@ -1593,10 +1587,13 @@
   return {
     loadAssets: loadAssets,
     renderSummary: renderSummary,
+    renderOmrSlot: renderOmrSlot,
+    updateOmrSlot: updateOmrSlot,
     renderVariantRow: renderVariantRow,
     expandAsset: expandAsset,
     runOmr: runOmr,
-    pollOmrJob: pollOmrJob,
+    startListPolling: startListPolling,
+    stopListPolling: stopListPolling,
     extractMidi: extractMidi,
     rasterise: rasterise,
     synthesise: synthesise,

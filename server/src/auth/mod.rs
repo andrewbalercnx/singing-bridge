@@ -18,6 +18,7 @@ pub mod secret;
 pub mod slug;
 pub mod student;
 pub mod student_invite;
+pub mod student_login;
 
 use axum::http::HeaderMap;
 use rand::RngCore;

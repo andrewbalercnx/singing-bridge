@@ -7,12 +7,15 @@
 //             Selects mailer based on MailerKind. Spawns WS join rate sweeper
 //             and aborts it on shutdown. AppState.ws_join_rate_sweeper is
 //             always a valid JoinHandle for the life of the process.
-// Last updated: Sprint 29 (2026-05-10) -- score render status + startup recovery
+//             OMR worker spawned after Arc<AppState> is formed; handle stored via OnceLock.
+// Last updated: Sprint 33 (2026-05-22) -- spawn omr_worker; remove in-memory omr_jobs sweep
 
 use std::{net::SocketAddr, sync::Arc};
 
 use dashmap::DashMap;
 use tokio_util::sync::CancellationToken;
+
+// DashMap is still used for rooms, ws_join_rate_limits, turn_cred_rate_limits.
 
 use singing_bridge_server::{
     auth::mailer::{AcsMailer, DevMailer, Mailer},
@@ -21,6 +24,7 @@ use singing_bridge_server::{
     config::{Config, MailerKind},
     db::{init_pool, run_migrations},
     http::{library::recover_pending_score_renders, media_token::MediaTokenStore, router},
+    omr_worker::run_omr_worker,
     sidecar::SidecarClient,
     state::AppState,
     ws::rate_limit::sweep_stale,
@@ -127,7 +131,7 @@ async fn main() -> anyhow::Result<()> {
         blob,
         sidecar,
         media_tokens,
-        omr_jobs: DashMap::new(),
+        omr_worker_handle: std::sync::OnceLock::new(),
         rooms: DashMap::new(),
         active_rooms: std::sync::atomic::AtomicUsize::new(0),
         shutdown: shutdown.clone(),
@@ -141,22 +145,9 @@ async fn main() -> anyhow::Result<()> {
         token_store: Arc::new(singing_bridge_server::http::test_peer::TokenStore::new()),
     });
 
-    // Sweep OMR jobs that have been sitting for > 10 minutes (Done/Failed and
-    // never polled, or Running tasks that hung).
-    let jobs_state = Arc::clone(&state);
-    let jobs_shutdown = shutdown.clone();
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = jobs_shutdown.cancelled() => break,
-                _ = tokio::time::sleep(std::time::Duration::from_secs(600)) => {
-                    let cutoff = std::time::Instant::now()
-                        - std::time::Duration::from_secs(600);
-                    jobs_state.omr_jobs.retain(|_, job| job.created_at > cutoff);
-                }
-            }
-        }
-    });
+    // Spawn the OMR worker and store the handle for the health probe.
+    let worker_handle = tokio::spawn(run_omr_worker(Arc::clone(&state)));
+    let _ = state.omr_worker_handle.set(worker_handle);
 
     // Recover any score renders that were in-flight when the server last restarted.
     tokio::spawn(recover_pending_score_renders(Arc::clone(&state)));

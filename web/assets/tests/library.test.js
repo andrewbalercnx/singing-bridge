@@ -484,62 +484,38 @@ test('renderVariantRow_uses_data_label_not_req_label', function () {
 });
 
 // ---------------------------------------------------------------------------
-// runOmr tests
+// runOmr tests (DB-backed queue — Sprint 33)
 // ---------------------------------------------------------------------------
 
-// Helper: two-step fetch for async OMR — POST returns 202, poll returns 200 with parts.
-function omrSuccessStub(parts) {
-  return fetchSequence(
-    { status: 202, body: { job_id: 'test-job', poll_url: '/base/1/parts/test-job' } },
-    { status: 200, body: { status: 'done', parts: parts } }
-  );
-}
-
-test('runOmr_hides_part_picker_on_success_opens_modal', async function () {
-  // After OMR success, part picker is hidden and openSynthModal is called.
-  // openSynthModal is stubbed here (dialog not found → no-op guard); verify
-  // that rasterise was also triggered (fetch called twice: POST /parts + GET poll).
-  var fetchCallCount = 0;
-  globalThis.fetch = fetchSequence(
-    { status: 202, body: { job_id: 'j', poll_url: '/base/1/parts/j' } },
-    { status: 200, body: { status: 'done', parts: [{ index: 0, name: 'Piano' }] } },
-    { status: 200, body: { page_count: 2 } }   // rasterise call
-  );
-  var partPickerEl = makeEl(); partPickerEl.hidden = true;
+test('runOmr_202_disables_button_and_shows_queued', async function () {
+  globalThis.fetch = fetchStub(202, { omr_state: 'queued', queue_position: 1 });
   var omrBtn = makeEl(); var statusEl = makeEl(); var variantListEl = makeEl();
   await new Promise(function(resolve) {
-    lib.runOmr(1, partPickerEl, omrBtn, statusEl, variantListEl, '/base', makeBannerEl());
-    setTimeout(resolve, 50);
+    lib.runOmr(1, omrBtn, statusEl, variantListEl, '/base', makeBannerEl());
+    setTimeout(resolve, 30);
   });
-  // Part picker stays hidden in new flow (modal handles voice selection).
-  assert.equal(partPickerEl.hidden, true);
+  assert.equal(omrBtn.disabled, true, 'button must be disabled after queuing');
+  assert.ok(omrBtn.textContent.indexOf('queued') !== -1, 'button must show queued state');
+  lib.stopListPolling();
   delete globalThis.fetch;
 });
 
-test('pollOmrJob_success_calls_rasterise', async function () {
-  var urls = [];
-  globalThis.fetch = function(url) {
-    urls.push(url);
-    if (url.indexOf('/parts/') !== -1) {
-      return Promise.resolve({ ok: true, status: 200, json: function() { return Promise.resolve({ status: 'done', parts: [] }); } });
-    }
-    // rasterise
-    return Promise.resolve({ ok: true, status: 200, json: function() { return Promise.resolve({ page_count: 1 }); } });
-  };
-  var partPickerEl = makeEl(); var omrBtn = makeEl(); var statusEl = makeEl(); var variantListEl = makeEl();
-  await new Promise(function(r) {
-    lib.pollOmrJob('/base/1/parts/job1', 1, partPickerEl, omrBtn, statusEl, variantListEl, '/base', makeBannerEl());
-    setTimeout(r, 30);
+test('runOmr_409_shows_already_done', async function () {
+  globalThis.fetch = fetchStub(409, { message: 'already done' });
+  var omrBtn = makeEl(); var statusEl = makeEl(); var variantListEl = makeEl();
+  await new Promise(function(resolve) {
+    lib.runOmr(1, omrBtn, statusEl, variantListEl, '/base', makeBannerEl());
+    setTimeout(resolve, 30);
   });
-  assert.ok(urls.some(function(u) { return u.indexOf('rasterise') !== -1; }), 'rasterise should be called');
+  assert.ok(omrBtn.textContent.indexOf('done') !== -1, 'button must show already-done message');
   delete globalThis.fetch;
 });
 
 test('runOmr_shows_banner_on_503', async function () {
   globalThis.fetch = fetchStub(503, { code: 'sidecar_unavailable', message: 'unavailable' });
   var bannerEl = makeBannerEl();
-  var partPickerEl = makeEl(); var omrBtn = makeEl(); var statusEl = makeEl(); var variantListEl = makeEl();
-  await new Promise(function(r) { lib.runOmr(1, partPickerEl, omrBtn, statusEl, variantListEl, '/base', bannerEl); setTimeout(r, 20); });
+  var omrBtn = makeEl(); var statusEl = makeEl(); var variantListEl = makeEl();
+  await new Promise(function(r) { lib.runOmr(1, omrBtn, statusEl, variantListEl, '/base', bannerEl); setTimeout(r, 20); });
   assert.equal(bannerEl.hidden, false);
   delete globalThis.fetch;
 });
@@ -547,10 +523,32 @@ test('runOmr_shows_banner_on_503', async function () {
 test('runOmr_does_not_show_banner_on_422', async function () {
   globalThis.fetch = fetchStub(422, { code: 'bad_input', message: 'bad input' });
   var bannerEl = makeBannerEl();
-  var partPickerEl = makeEl(); var omrBtn = makeEl(); var statusEl = makeEl(); var variantListEl = makeEl();
-  await new Promise(function(r) { lib.runOmr(1, partPickerEl, omrBtn, statusEl, variantListEl, '/base', bannerEl); setTimeout(r, 20); });
+  var omrBtn = makeEl(); var statusEl = makeEl(); var variantListEl = makeEl();
+  await new Promise(function(r) { lib.runOmr(1, omrBtn, statusEl, variantListEl, '/base', bannerEl); setTimeout(r, 20); });
   assert.equal(bannerEl.hidden, true);
   assert.ok(statusEl.textContent.length > 0);
+  delete globalThis.fetch;
+});
+
+// Guard: XSS — renderOmrSlot uses textContent, never innerHTML.
+test('renderOmrSlot_uses_textContent_not_innerHTML', function () {
+  var el = lib.renderOmrSlot({ id: 1, omr_state: 'failed' });
+  // If innerHTML were used, <img> would be parsed into a child element.
+  // With textContent it remains literal string.
+  lib.updateOmrSlot(el, { omr_state: '<img src=x onerror=alert(1)>' });
+  var imgs = el.querySelectorAll('img');
+  assert.equal(imgs.length, 0, 'no img elements — textContent must be used (XSS guard)');
+});
+
+// Guard: localStorage clearing — no sb-omr: keys written by new OMR flow.
+test('runOmr_does_not_write_localStorage', async function () {
+  globalThis.fetch = fetchStub(202, { omr_state: 'queued', queue_position: 1 });
+  var before = JSON.stringify(globalThis.localStorage || {});
+  var omrBtn = makeEl(); var statusEl = makeEl(); var variantListEl = makeEl();
+  await new Promise(function(r) { lib.runOmr(1, omrBtn, statusEl, variantListEl, '/base', makeBannerEl()); setTimeout(r, 30); });
+  var after = JSON.stringify(globalThis.localStorage || {});
+  assert.equal(before, after, 'localStorage must not be mutated by runOmr');
+  lib.stopListPolling();
   delete globalThis.fetch;
 });
 

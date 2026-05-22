@@ -1,6 +1,6 @@
 # Accompaniment library architecture
 
-**Last updated:** Sprint 12A (2026-04-21)
+**Last updated:** Sprint 33 (2026-05-22)
 
 ## Overview
 
@@ -44,6 +44,24 @@ Error codes → AppError mapping:
 ## Media tokens
 
 `GET /api/media/:token` is public — the 64-hex-char token is the auth. Tokens are issued by `GET /teach/:slug/library/assets/:id` and invalidated on asset/variant delete. Both unknown and expired tokens return 404 (no oracle).
+
+## OMR queue (Sprint 33)
+
+OMR is now DB-backed. State machine on `accompaniments`:
+
+```
+not_started → queued (via POST /parts)
+queued      → running (worker claims via FOR UPDATE SKIP LOCKED)
+running     → done | failed (worker finalises)
+failed      → queued (via POST /parts retry)
+done        → 409 (cannot re-enqueue)
+```
+
+Columns: `omr_state TEXT NOT NULL DEFAULT 'not_started'`, `omr_queued_at TIMESTAMPTZ`, `omr_started_at TIMESTAMPTZ`, `omr_finished_at TIMESTAMPTZ`, `omr_error VARCHAR(2000)`.
+
+**Worker** (`server/src/omr_worker.rs`): polls every 2 s (configurable via `SB_OMR_POLL_INTERVAL_MS`). Claims jobs with `SELECT … FOR UPDATE SKIP LOCKED` — multi-replica safe. Reaps stuck `running` rows after `SB_OMR_RUNNING_TIMEOUT_MS` (default 30 min). Errors are truncated to 500 chars and sanitised to printable ASCII before storage.
+
+**GET /teach/:slug/library/assets** returns `omr_state` per asset (used by JS list-polling). **GET …/assets/:id** returns full OMR fields including `queue_position` (null for non-queued states).
 
 ## SSRF protection
 

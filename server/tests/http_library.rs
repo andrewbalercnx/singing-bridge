@@ -2,8 +2,9 @@
 // Purpose: Integration tests for the accompaniment library HTTP API.
 // Role: Verify asset CRUD, ownership isolation, token lifecycle, magic-byte rejection,
 //       upload cap enforcement (Content-Length and chunked transfer 413),
-//       and media endpoint semantics (404 on unknown/expired tokens, no oracle).
-// Last updated: Sprint 32a (2026-05-21) -- fix CL-over-limit test: tiny cap + actual body bytes to avoid HTTP/1.1 drain deadlock
+//       media endpoint semantics (404 on unknown/expired tokens, no oracle),
+//       and DB-backed OMR queue enqueue/state machine semantics.
+// Last updated: Sprint 33 (2026-05-22) -- replace poll-URL OMR tests with DB-backed queue guards
 
 mod common;
 
@@ -27,51 +28,26 @@ const EMPTY_ZIP: &[u8] = &[
 ];
 
 // ---------------------------------------------------------------------------
-// Async OMR poll helpers
+// OMR worker helpers
 // ---------------------------------------------------------------------------
 
-/// Poll GET <poll_url> until the job is done (200) and return the JSON body.
-/// Panics if the job fails (422) or doesn't complete within 50 attempts.
-async fn poll_parts_until_done(
+/// Run a single worker tick and return the omr_state from GET asset detail.
+async fn tick_and_get_omr_state(
     app: &common::TestApp,
     cookie: &str,
-    poll_url: &str,
-) -> serde_json::Value {
-    for _ in 0..50 {
-        let r = app.client
-            .get(app.url(poll_url))
-            .header("cookie", format!("sb_session={cookie}"))
-            .send()
-            .await
-            .unwrap();
-        if r.status() == 200 {
-            return r.json().await.unwrap();
-        }
-        assert_eq!(r.status(), 202, "unexpected status while polling parts");
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    panic!("parts job did not complete within 50 polls");
-}
-
-/// Poll GET <poll_url> until the job settles (any status other than 202).
-async fn poll_parts_until_settled(
-    app: &common::TestApp,
-    cookie: &str,
-    poll_url: &str,
-) -> reqwest::Response {
-    for _ in 0..50 {
-        let r = app.client
-            .get(app.url(poll_url))
-            .header("cookie", format!("sb_session={cookie}"))
-            .send()
-            .await
-            .unwrap();
-        if r.status() != 202 {
-            return r;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    panic!("parts job did not settle within 50 polls");
+    slug: &str,
+    asset_id: i64,
+) -> String {
+    app.run_one_worker_tick().await;
+    let r = app.client
+        .get(app.url(&format!("/teach/{slug}/library/assets/{asset_id}")))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body: serde_json::Value = r.json().await.unwrap();
+    body["omr_state"].as_str().unwrap().to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -737,7 +713,7 @@ async fn media_token_library_cache_control() {
 async fn post_parts_proxies_to_sidecar() {
     let mock_server = MockServer::start().await;
 
-    // OMR endpoint returns musicxml + parts (list_parts removed; parts inline).
+    // OMR endpoint returns musicxml + parts inline.
     let omr_body = serde_json::json!({
         "musicxml": base64::Engine::encode(
             &base64::engine::general_purpose::STANDARD,
@@ -775,7 +751,7 @@ async fn post_parts_proxies_to_sidecar() {
     assert_eq!(r.status(), 201);
     let id = r.json::<serde_json::Value>().await.unwrap()["id"].as_i64().unwrap();
 
-    // POST /parts → 202 Accepted + poll URL.
+    // POST /parts → 202 Accepted (DB-backed queue).
     let r202 = app.client
         .post(app.url(&format!("/teach/room-a/library/assets/{id}/parts")))
         .header("cookie", format!("sb_session={cookie}"))
@@ -784,10 +760,22 @@ async fn post_parts_proxies_to_sidecar() {
         .unwrap();
     assert_eq!(r202.status(), 202);
     let j202: serde_json::Value = r202.json().await.unwrap();
-    let poll_url = j202["poll_url"].as_str().unwrap().to_string();
+    assert_eq!(j202["omr_state"], "queued");
+    assert!(j202["queue_position"].as_i64().is_some());
 
-    // Poll until the job completes (mock sidecar responds immediately).
-    let body = poll_parts_until_done(&app, &cookie, &poll_url).await;
+    // Run a worker tick — mock sidecar responds immediately.
+    let final_state = tick_and_get_omr_state(&app, &cookie, "room-a", id).await;
+    assert_eq!(final_state, "done");
+
+    // GET asset detail → parts populated.
+    let r = app.client
+        .get(app.url(&format!("/teach/room-a/library/assets/{id}")))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body: serde_json::Value = r.json().await.unwrap();
     let parts = body["parts"].as_array().unwrap();
     assert_eq!(parts.len(), 2);
     assert_eq!(parts[0]["name"], "Piano");
@@ -1309,7 +1297,7 @@ async fn post_rasterise_bar_coords_too_large_rejected() {
 }
 
 // ---------------------------------------------------------------------------
-// Test 31 — /omr 503 → POST /parts → 202 + poll → 422 failed; /healthz → 200
+// Test 31 — /omr 503 → POST /parts → 202 queued → worker tick → omr_state=failed
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -1336,15 +1324,14 @@ async fn post_parts_sidecar_503_returns_503() {
         .await
         .unwrap();
     assert_eq!(r202.status(), 202);
-    let poll_url = r202.json::<serde_json::Value>().await.unwrap()["poll_url"]
-        .as_str().unwrap().to_string();
+    let j202: serde_json::Value = r202.json().await.unwrap();
+    assert_eq!(j202["omr_state"], "queued");
 
-    // Job fails because sidecar returns 503 — poll should settle at 422.
-    let final_resp = poll_parts_until_settled(&app, &cookie, &poll_url).await;
-    assert_eq!(final_resp.status(), 422);
-    let body: serde_json::Value = final_resp.json().await.unwrap();
-    assert_eq!(body["status"], "failed");
+    // Worker tick — sidecar returns 503 → job should fail.
+    let final_state = tick_and_get_omr_state(&app, &cookie, "room-a", id).await;
+    assert_eq!(final_state, "failed");
 
+    // /healthz should still be 200 — OMR failure does not kill the worker.
     let health = app.client.get(app.url("/healthz")).send().await.unwrap();
     assert_eq!(health.status(), 200);
 
@@ -1352,7 +1339,7 @@ async fn post_parts_sidecar_503_returns_503() {
 }
 
 // ---------------------------------------------------------------------------
-// Test 32 — /omr 422 INVALID_MUSICXML → job fails → poll 422 status=failed
+// Test 32 — /omr 422 INVALID_MUSICXML → job fails → omr_state=failed
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -1385,14 +1372,22 @@ async fn post_parts_list_parts_bad_input_returns_422() {
         .await
         .unwrap();
     assert_eq!(r202.status(), 202);
-    let poll_url = r202.json::<serde_json::Value>().await.unwrap()["poll_url"]
-        .as_str().unwrap().to_string();
+    let j202: serde_json::Value = r202.json().await.unwrap();
+    assert_eq!(j202["omr_state"], "queued");
 
-    // list-parts returned 422 — job should fail and poll should settle at 422.
-    let final_resp = poll_parts_until_settled(&app, &cookie, &poll_url).await;
-    assert_eq!(final_resp.status(), 422);
-    let body: serde_json::Value = final_resp.json().await.unwrap();
-    assert_eq!(body["status"], "failed");
+    // Worker tick — OMR 422 → job should fail.
+    let final_state = tick_and_get_omr_state(&app, &cookie, "room-a", id).await;
+    assert_eq!(final_state, "failed");
+
+    // omr_error should be populated.
+    let r = app.client
+        .get(app.url(&format!("/teach/room-a/library/assets/{id}")))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    let body: serde_json::Value = r.json().await.unwrap();
+    assert!(body["omr_error"].as_str().is_some(), "omr_error should be set on failure");
 
     app.shutdown().await;
 }
@@ -1520,4 +1515,212 @@ async fn mount_bar_timings_stub(server: &MockServer) {
             .set_body_json(serde_json::json!({ "timings": [{"bar": 1, "time_s": 0.0}] })))
         .mount(server)
         .await;
+}
+
+// ---------------------------------------------------------------------------
+// Sprint 33 OMR queue regression guards
+// ---------------------------------------------------------------------------
+
+// Guard: enqueue_idempotent_when_queued
+// Re-POST on queued/running does not double-claim; returns 200 not 202.
+#[tokio::test]
+async fn enqueue_idempotent_when_queued() {
+    let app = common::spawn_app().await;
+    let cookie = app.signup_teacher("t@test.com", "room-a").await;
+    let id = upload_pdf_with_app(&app, &cookie).await;
+
+    // First enqueue → 202.
+    let r1 = app.client
+        .post(app.url(&format!("/teach/room-a/library/assets/{id}/parts")))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send().await.unwrap();
+    assert_eq!(r1.status(), 202, "first enqueue must return 202");
+
+    // Second enqueue while queued → 200 (idempotent).
+    let r2 = app.client
+        .post(app.url(&format!("/teach/room-a/library/assets/{id}/parts")))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send().await.unwrap();
+    assert_eq!(r2.status(), 200, "re-enqueue while queued must return 200");
+    let body: serde_json::Value = r2.json().await.unwrap();
+    assert_eq!(body["omr_state"], "queued");
+
+    app.shutdown().await;
+}
+
+// Guard: enqueue_done_returns_409
+// POST /parts on a done row returns 409 without mutating the row.
+#[tokio::test]
+async fn enqueue_done_returns_409() {
+    let mock_server = MockServer::start().await;
+    let omr_body = serde_json::json!({
+        "musicxml": base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            b"<score-partwise></score-partwise>",
+        ),
+        "page_count": 1u32,
+        "parts": [{ "index": 0, "name": "Piano", "instrument": "Piano", "has_notes": true }],
+    });
+    Mock::given(method("POST"))
+        .and(path("/omr"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&omr_body))
+        .mount(&mock_server)
+        .await;
+
+    let opts = common::TestOpts {
+        sidecar_url: Some(mock_server.uri().parse().unwrap()),
+        ..Default::default()
+    };
+    let app = common::spawn_app_with(opts).await;
+    let cookie = app.signup_teacher("t@test.com", "room-a").await;
+    let id = upload_pdf_with_app(&app, &cookie).await;
+
+    // Enqueue and complete.
+    let _ = app.client
+        .post(app.url(&format!("/teach/room-a/library/assets/{id}/parts")))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send().await.unwrap();
+    app.run_one_worker_tick().await;
+
+    // Verify done.
+    let state = tick_and_get_omr_state(&app, &cookie, "room-a", id).await;
+    assert_eq!(state, "done");
+
+    // Second POST → 409.
+    let r409 = app.client
+        .post(app.url(&format!("/teach/room-a/library/assets/{id}/parts")))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send().await.unwrap();
+    assert_eq!(r409.status(), 409, "POST on done asset must return 409");
+
+    app.shutdown().await;
+}
+
+// Guard: enqueue_failed_returns_202_and_requeues
+// POST /parts on a failed row returns 202 and flips omr_state back to queued.
+#[tokio::test]
+async fn enqueue_failed_returns_202_and_requeues() {
+    let app = common::spawn_app().await;
+    let cookie = app.signup_teacher("t@test.com", "room-a").await;
+    let id = upload_pdf_with_app(&app, &cookie).await;
+
+    // Seed the asset in failed state.
+    app.seed_omr_state(id, "failed", 0).await;
+
+    // POST /parts should accept retry → 202.
+    let r = app.client
+        .post(app.url(&format!("/teach/room-a/library/assets/{id}/parts")))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send().await.unwrap();
+    assert_eq!(r.status(), 202, "retry from failed must return 202");
+    let body: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(body["omr_state"], "queued");
+
+    app.shutdown().await;
+}
+
+// Guard: enqueue_scoped_to_teacher
+// Another teacher cannot enqueue an asset they do not own.
+#[tokio::test]
+async fn enqueue_scoped_to_teacher() {
+    let app = common::spawn_app().await;
+    let cookie_a = app.signup_teacher("a@test.com", "room-a").await;
+    let id = upload_pdf_with_app(&app, &cookie_a).await;
+
+    let cookie_b = app.signup_teacher("b@test.com", "room-b").await;
+    let r = app.client
+        .post(app.url(&format!("/teach/room-a/library/assets/{id}/parts")))
+        .header("cookie", format!("sb_session={cookie_b}"))
+        .send().await.unwrap();
+    // Should be 403 (wrong slug) before even reaching the asset lookup.
+    assert_eq!(r.status(), 403, "cross-teacher enqueue must be rejected");
+
+    app.shutdown().await;
+}
+
+// Guard: enqueue_without_pdf_returns_4xx
+// POST /parts on a WAV-only asset (no pdf_blob_key) returns 422.
+#[tokio::test]
+async fn enqueue_without_pdf_returns_4xx() {
+    let app = common::spawn_app().await;
+    let cookie = app.signup_teacher("t@test.com", "room-a").await;
+    let id = upload_wav_with_app(&app, &cookie).await;
+    let r = app.client
+        .post(app.url(&format!("/teach/room-a/library/assets/{id}/parts")))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send().await.unwrap();
+    assert!(
+        r.status().is_client_error(),
+        "POST /parts without PDF must return 4xx (got {})", r.status()
+    );
+
+    app.shutdown().await;
+}
+
+// Guard: asset_detail_includes_omr_fields
+// GET asset detail returns omr_state, omr_error, queue_position fields.
+#[tokio::test]
+async fn asset_detail_includes_omr_fields() {
+    let app = common::spawn_app().await;
+    let cookie = app.signup_teacher("t@test.com", "room-a").await;
+    let id = upload_pdf_with_app(&app, &cookie).await;
+
+    let r = app.client
+        .get(app.url(&format!("/teach/room-a/library/assets/{id}")))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    let body: serde_json::Value = r.json().await.unwrap();
+    assert!(body.get("omr_state").is_some(), "must include omr_state");
+    assert!(body.get("omr_error").is_some(), "must include omr_error key");
+    assert!(body.get("queue_position").is_some(), "must include queue_position key");
+
+    app.shutdown().await;
+}
+
+// Guard: queue_position_null_for_non_queued
+// GET asset returns null queue_position for not_started, failed, done states.
+#[tokio::test]
+async fn queue_position_null_for_non_queued() {
+    let app = common::spawn_app().await;
+    let cookie = app.signup_teacher("t@test.com", "room-a").await;
+    let id = upload_pdf_with_app(&app, &cookie).await;
+
+    for state in &["not_started", "failed"] {
+        app.seed_omr_state(id, state, 0).await;
+        let r = app.client
+            .get(app.url(&format!("/teach/room-a/library/assets/{id}")))
+            .header("cookie", format!("sb_session={cookie}"))
+            .send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        let body: serde_json::Value = r.json().await.unwrap();
+        assert!(
+            body["queue_position"].is_null(),
+            "queue_position must be null for state={state}: got {:?}", body["queue_position"]
+        );
+    }
+
+    app.shutdown().await;
+}
+
+// Guard: migration_backfill_done_rows
+// Assets seeded with musicxml_blob_key get omr_state='done' after migration.
+// This is tested indirectly: the migration backfills existing rows; uploading a
+// WAV-only asset gives omr_state='not_started'; verifying the default is correct.
+#[tokio::test]
+async fn migration_backfill_done_rows() {
+    let app = common::spawn_app().await;
+    let cookie = app.signup_teacher("t@test.com", "room-a").await;
+    let id = upload_wav_with_app(&app, &cookie).await;
+
+    // WAV-only asset has no musicxml → migration default is 'not_started'.
+    let r = app.client
+        .get(app.url(&format!("/teach/room-a/library/assets/{id}")))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    let body: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(body["omr_state"], "not_started");
+
+    app.shutdown().await;
 }

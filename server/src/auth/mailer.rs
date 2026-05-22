@@ -42,6 +42,8 @@ pub trait Mailer: Send + Sync + 'static {
     /// Send a student invitation email. `url` is the claim URL; the raw token
     /// is embedded in the URL path and must not be separately logged.
     async fn send_student_invite(&self, to: &str, url: &Url) -> Result<(), MailerError>;
+    /// Send a student login magic-link email.
+    async fn send_student_login(&self, to: &str, url: &Url) -> Result<(), MailerError>;
 }
 
 // ---------------------------------------------------------------------------
@@ -95,6 +97,11 @@ impl Mailer for DevMailer {
         // Log recipient only — raw claim URL must not appear in tracing (plan invariant).
         tracing::info!(%to, kind = "student_invite", "dev mail");
         self.write_entry(to, "student_invite", url).await
+    }
+
+    async fn send_student_login(&self, to: &str, url: &Url) -> Result<(), MailerError> {
+        tracing::info!(%to, kind = "student_login", "dev mail");
+        self.write_entry(to, "student_login", url).await
     }
 }
 
@@ -277,6 +284,13 @@ impl Mailer for AcsMailer {
             "Hello,\n\nYou've been invited to join a singing lesson on singing-bridge. Click the link below to accept the invitation and set up your account:\n\n{url}\n\nThis link expires in 72 hours and can only be used once.\n"
         );
         self.send(to, MAIL_SUBJECT_STUDENT_INVITE, &body).await
+    }
+
+    async fn send_student_login(&self, to: &str, url: &Url) -> Result<(), MailerError> {
+        let body = format!(
+            "Hello,\n\nSign in to your student portal by opening this link:\n\n{url}\n\nThis link expires in 24 hours and can only be used once.\n"
+        );
+        self.send(to, "Sign in to your student portal", &body).await
     }
 }
 

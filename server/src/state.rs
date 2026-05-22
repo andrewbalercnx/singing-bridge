@@ -10,11 +10,12 @@
 //             AppState::room / ::room_or_insert (no direct DashMap access
 //             from async fns). BLOCK_LIST_CAP enforced on every block insert;
 //             oldest entry evicted when cap is reached (FIFO).
-// Last updated: Sprint 32a (2026-05-21) -- LobbyEntry gains optional student identity fields
+//             omr_worker_handle uses OnceLock for one-time init after Arc<AppState> is formed.
+// Last updated: Sprint 33 (2026-05-22) -- replace DashMap omr_jobs with OnceLock omr_worker_handle
 
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use dashmap::mapref::entry::Entry;
@@ -31,7 +32,7 @@ use crate::config::Config;
 use crate::http::media_token::MediaTokenStore;
 #[cfg(debug_assertions)]
 use crate::http::test_peer::TokenStore;
-use crate::sidecar::{BarCoord, BarTiming, PartInfo, SidecarClient};
+use crate::sidecar::{BarCoord, BarTiming, SidecarClient};
 use crate::error::{AppError, Result};
 use crate::ws::protocol::{AcousticProfile, EntryId, LobbyEntryView, PumpDirective, Tier};
 use crate::ws::rate_limit::WsJoinBucket;
@@ -165,23 +166,6 @@ pub struct ActiveSession {
     pub accompaniment: Option<AccompanimentSnapshot>,
 }
 
-// ---------------------------------------------------------------------------
-// OMR background job store
-// ---------------------------------------------------------------------------
-
-pub enum OmrJobState {
-    Running,
-    Done(Vec<PartInfo>),
-    Failed(String),
-}
-
-pub struct OmrJob {
-    pub teacher_id: i64,
-    pub asset_id: i64,
-    pub state: OmrJobState,
-    pub created_at: Instant,
-}
-
 pub const BLOCK_LIST_CAP: usize = 256;
 
 pub struct BlockEntry {
@@ -257,7 +241,8 @@ pub struct AppState {
     pub blob: Arc<dyn BlobStore>,
     pub sidecar: Arc<SidecarClient>,
     pub media_tokens: Arc<MediaTokenStore>,
-    pub omr_jobs: DashMap<uuid::Uuid, OmrJob>,
+    /// OMR worker handle — set once in main.rs after spawning; health check reads is_finished().
+    pub omr_worker_handle: OnceLock<JoinHandle<()>>,
     pub rooms: DashMap<SlugKey, Arc<RwLock<RoomState>>>,
     /// Authoritative counter for the room cap. Incremented inside the
     /// single-winner `Entry::Vacant` branch of `room_or_insert`; we compare-

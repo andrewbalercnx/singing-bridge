@@ -1616,7 +1616,7 @@ async fn test_shared_accompaniment_token_shared_student_ok() {
     seed_share(&app, teacher_id, sid, fx.asset_id).await;
     let r = app.client
         .get(app.url(&format!(
-            "/api/student/library/shared/{}?variant_id={}",
+            "/api/student/library/shared/{}/token?variant_id={}",
             fx.asset_id, fx.variant_id
         )))
         .header("cookie", format!("sb_student_session={cookie}"))
@@ -1644,7 +1644,7 @@ async fn test_shared_accompaniment_token_unshared_student_404() {
     // Not shared to this student
     let r = app.client
         .get(app.url(&format!(
-            "/api/student/library/shared/{}?variant_id={}",
+            "/api/student/library/shared/{}/token?variant_id={}",
             fx.asset_id, fx.variant_id
         )))
         .header("cookie", format!("sb_student_session={cookie}"))
@@ -1670,7 +1670,7 @@ async fn test_shared_accompaniment_token_bad_variant_404() {
     seed_share(&app, teacher_id, sid, fx.asset_id).await;
     let r = app.client
         .get(app.url(&format!(
-            "/api/student/library/shared/{}?variant_id=99999",
+            "/api/student/library/shared/{}/token?variant_id=99999",
             fx.asset_id
         )))
         .header("cookie", format!("sb_student_session={cookie}"))
@@ -1695,7 +1695,7 @@ async fn test_shared_accompaniment_token_missing_variant_id_400() {
     let fx = common::seed_accompaniment_asset(&app, teacher_id).await;
     seed_share(&app, teacher_id, sid, fx.asset_id).await;
     let r = app.client
-        .get(app.url(&format!("/api/student/library/shared/{}", fx.asset_id)))
+        .get(app.url(&format!("/api/student/library/shared/{}/token", fx.asset_id)))
         .header("cookie", format!("sb_student_session={cookie}"))
         .send()
         .await
@@ -1726,7 +1726,7 @@ async fn test_shared_accompaniment_token_revoked_teacher_404() {
         .unwrap();
     let r = app.client
         .get(app.url(&format!(
-            "/api/student/library/shared/{}?variant_id={}",
+            "/api/student/library/shared/{}/token?variant_id={}",
             fx.asset_id, fx.variant_id
         )))
         .header("cookie", format!("sb_student_session={cookie}"))
@@ -1752,7 +1752,7 @@ async fn test_shared_accompaniment_token_non_integer_variant_id_400() {
     seed_share(&app, teacher_id, sid, fx.asset_id).await;
     let r = app.client
         .get(app.url(&format!(
-            "/api/student/library/shared/{}?variant_id=abc",
+            "/api/student/library/shared/{}/token?variant_id=abc",
             fx.asset_id
         )))
         .header("cookie", format!("sb_student_session={cookie}"))
@@ -1767,7 +1767,7 @@ async fn test_shared_accompaniment_token_non_integer_variant_id_400() {
 async fn test_shared_accompaniment_token_no_auth_401() {
     let app = common::spawn_app().await;
     let r = app.client
-        .get(app.url("/api/student/library/shared/1?variant_id=1"))
+        .get(app.url("/api/student/library/shared/1/token?variant_id=1"))
         .send()
         .await
         .unwrap();
@@ -1791,7 +1791,7 @@ async fn test_shared_accompaniment_token_ttl_five_minutes() {
     let before_issue = std::time::Instant::now();
     let r = app.client
         .get(app.url(&format!(
-            "/api/student/library/shared/{}?variant_id={}",
+            "/api/student/library/shared/{}/token?variant_id={}",
             fx.asset_id, fx.variant_id
         )))
         .header("cookie", format!("sb_student_session={cookie}"))
@@ -1833,7 +1833,7 @@ async fn test_shared_accompaniment_token_cache_control_no_store() {
     seed_share(&app, teacher_id, sid, fx.asset_id).await;
     let r = app.client
         .get(app.url(&format!(
-            "/api/student/library/shared/{}?variant_id={}",
+            "/api/student/library/shared/{}/token?variant_id={}",
             fx.asset_id, fx.variant_id
         )))
         .header("cookie", format!("sb_student_session={cookie}"))
@@ -1872,7 +1872,7 @@ async fn test_shared_accompaniment_token_deleted_variant_404() {
         .unwrap();
     let r = app.client
         .get(app.url(&format!(
-            "/api/student/library/shared/{}?variant_id={}",
+            "/api/student/library/shared/{}/token?variant_id={}",
             fx.asset_id, fx.variant_id
         )))
         .header("cookie", format!("sb_student_session={cookie}"))
@@ -1915,7 +1915,7 @@ async fn test_shared_accompaniment_token_null_wav_blob_key_404() {
     seed_share(&app, teacher_id, sid, acc_id).await;
     let r = app.client
         .get(app.url(&format!(
-            "/api/student/library/shared/{acc_id}?variant_id={var_id}"
+            "/api/student/library/shared/{acc_id}/token?variant_id={var_id}"
         )))
         .header("cookie", format!("sb_student_session={cookie}"))
         .send()

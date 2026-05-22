@@ -89,9 +89,9 @@ impl AppError {
             AppError::SidecarBadInput(_) => (StatusCode::UNPROCESSABLE_ENTITY, "sidecar_bad_input"),
             AppError::ContentTypeMismatch => (StatusCode::UNPROCESSABLE_ENTITY, "content_type_mismatch"),
             AppError::UnsupportedFileType => (StatusCode::UNPROCESSABLE_ENTITY, "unsupported_file_type"),
-            AppError::InvalidMime => (StatusCode::BAD_REQUEST, "INVALID_MIME"),
-            AppError::TitleEmpty => (StatusCode::BAD_REQUEST, "TITLE_EMPTY"),
-            AppError::TitleTooLong => (StatusCode::BAD_REQUEST, "TITLE_TOO_LONG"),
+            AppError::InvalidMime => (StatusCode::BAD_REQUEST, "invalid_mime"),
+            AppError::TitleEmpty => (StatusCode::BAD_REQUEST, "title_empty"),
+            AppError::TitleTooLong => (StatusCode::BAD_REQUEST, "title_too_long"),
             AppError::Sqlx(_) | AppError::Io(_) | AppError::Internal(_) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal")
             }

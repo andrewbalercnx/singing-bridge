@@ -1708,10 +1708,12 @@
     if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
     if (statusEl) { statusEl.hidden = true; statusEl.textContent = ''; }
 
-    var assetId = _shareModalAssetId;
-    var base = _shareModalBase;
+    _executeSaveDiff(_shareModalAssetId, _shareModalBase, newlyTicked, unticked, tickedIds,
+                     saveBtn, statusEl, dialog);
+  }
 
-    // Chunk newlyTicked into batches of SHARE_BATCH_SIZE and send one POST per chunk.
+  function _executeSaveDiff(assetId, base, newlyTicked, unticked, tickedIds,
+                             saveBtn, statusEl, dialog) {
     var chunks = [];
     for (var i = 0; i < newlyTicked.length; i += SHARE_BATCH_SIZE) {
       chunks.push(newlyTicked.slice(i, i + SHARE_BATCH_SIZE));

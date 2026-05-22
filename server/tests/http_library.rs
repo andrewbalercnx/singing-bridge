@@ -1448,8 +1448,16 @@ async fn wav_asset_post_rasterise_returns_400() {
 // ---------------------------------------------------------------------------
 
 async fn upload_pdf_with_app(app: &common::TestApp, cookie: &str) -> i64 {
+    upload_pdf_for_slug(app, cookie, "room-a").await
+}
+
+async fn upload_wav_with_app(app: &common::TestApp, cookie: &str) -> i64 {
+    upload_wav_for_slug(app, cookie, "room-a").await
+}
+
+async fn upload_pdf_for_slug(app: &common::TestApp, cookie: &str, slug: &str) -> i64 {
     let r = app.client
-        .post(app.url("/teach/room-a/library/assets"))
+        .post(app.url(&format!("/teach/{slug}/library/assets")))
         .header("cookie", format!("sb_session={cookie}"))
         .header("x-title", "Test Score")
         .header("content-type", "application/pdf")
@@ -1461,9 +1469,9 @@ async fn upload_pdf_with_app(app: &common::TestApp, cookie: &str) -> i64 {
     r.json::<serde_json::Value>().await.unwrap()["id"].as_i64().unwrap()
 }
 
-async fn upload_wav_with_app(app: &common::TestApp, cookie: &str) -> i64 {
+async fn upload_wav_for_slug(app: &common::TestApp, cookie: &str, slug: &str) -> i64 {
     let r = app.client
-        .post(app.url("/teach/room-a/library/assets"))
+        .post(app.url(&format!("/teach/{slug}/library/assets")))
         .header("cookie", format!("sb_session={cookie}"))
         .header("x-title", "Test WAV")
         .header("content-type", "audio/wav")
@@ -1826,7 +1834,7 @@ async fn seed_share_for_count(
 async fn test_list_assets_share_count_zero_when_no_shares() {
     let app = common::spawn_app().await;
     let cookie = app.signup_teacher("sc0@test.com", "room-sc0").await;
-    upload_pdf_with_app(&app, &cookie).await;
+    upload_pdf_for_slug(&app, &cookie, "room-sc0").await;
 
     let r = app.client
         .get(app.url("/teach/room-sc0/library/assets"))
@@ -1852,7 +1860,7 @@ async fn test_list_assets_share_count_increments_with_each_share() {
         .fetch_one(&app.state.db)
         .await
         .unwrap();
-    let asset_id = upload_pdf_with_app(&app, &cookie).await;
+    let asset_id = upload_pdf_for_slug(&app, &cookie, "room-sc1").await;
     let s1 = common::create_student_account(&app, "sc1_s1@test.com", "S1").await;
     let s2 = common::create_student_account(&app, "sc1_s2@test.com", "S2").await;
     common::create_teacher_student_relationship(&app, teacher_id, s1).await;
@@ -1882,7 +1890,7 @@ async fn test_list_assets_share_count_not_inflated_by_duplicate_share_attempt() 
         .fetch_one(&app.state.db)
         .await
         .unwrap();
-    let asset_id = upload_pdf_with_app(&app, &cookie).await;
+    let asset_id = upload_pdf_for_slug(&app, &cookie, "room-sc2").await;
     let s1 = common::create_student_account(&app, "sc2_s1@test.com", "S1Dup").await;
     common::create_teacher_student_relationship(&app, teacher_id, s1).await;
     // ON CONFLICT DO NOTHING means the second insert is a no-op; COUNT should still be 1.
@@ -1911,7 +1919,7 @@ async fn test_list_assets_share_count_excludes_revoked_student() {
         .fetch_one(&app.state.db)
         .await
         .unwrap();
-    let asset_id = upload_pdf_with_app(&app, &cookie).await;
+    let asset_id = upload_pdf_for_slug(&app, &cookie, "room-sc3").await;
     let s_active = common::create_student_account(&app, "sc3_a@test.com", "ActiveSt").await;
     let s_revoked = common::create_student_account(&app, "sc3_r@test.com", "RevokedSt").await;
     common::create_teacher_student_relationship(&app, teacher_id, s_active).await;

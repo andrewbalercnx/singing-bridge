@@ -192,10 +192,10 @@ fn extract_upload_title(headers: &HeaderMap) -> Result<String> {
         .trim()
         .to_string();
     if title.is_empty() {
-        return Err(AppError::BadRequest("X-Title must not be empty or whitespace-only".into()));
+        return Err(AppError::TitleEmpty);
     }
     if title.len() > 255 {
-        return Err(AppError::BadRequest("X-Title exceeds 255-byte limit".into()));
+        return Err(AppError::TitleTooLong);
     }
     Ok(title)
 }

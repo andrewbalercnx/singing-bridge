@@ -9,7 +9,7 @@
 //             reap_stuck caps at 10 rows per call; uses FOR UPDATE SKIP LOCKED on subquery.
 //             Timeout uses millisecond intervals: $1::bigint * INTERVAL '1 millisecond'.
 //             run_omr_worker loops forever; errors are logged and retried, never panic.
-// Last updated: Sprint 33 (2026-05-22) -- initial implementation
+// Last updated: Sprint 33 (2026-05-22) -- reaper re-queues stuck jobs instead of failing them
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -239,9 +239,8 @@ pub async fn reap_stuck(state: &AppState) -> Result<u64> {
     let timeout_ms = state.config.omr_running_timeout_ms as i64;
     let result = sqlx::query(
         "UPDATE accompaniments
-            SET omr_state       = 'failed',
-                omr_finished_at  = NOW(),
-                omr_error        = 'OMR job timed out'
+            SET omr_state      = 'queued',
+                omr_started_at  = NULL
           WHERE omr_state = 'running'
             AND omr_started_at < NOW() - ($1::bigint * INTERVAL '1 millisecond')
             AND deleted_at IS NULL

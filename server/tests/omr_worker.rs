@@ -2,7 +2,7 @@
 // Purpose: Integration tests for the DB-backed OMR worker (omr_worker.rs).
 // Role: Verify state-machine transitions, claim_one/SKIP LOCKED semantics,
 //       reaper boundary conditions, error sanitisation, and sidecar error paths.
-// Last updated: Sprint 33 (2026-05-22) -- initial creation
+// Last updated: Sprint 33 (2026-05-22) -- fix OMR_BUSY mock body; reaper now re-queues not fails
 
 mod common;
 
@@ -166,7 +166,7 @@ async fn omr_busy_propagates_to_failed() {
     Mock::given(method("POST"))
         .and(path("/omr"))
         .respond_with(ResponseTemplate::new(503)
-            .set_body_json(serde_json::json!({ "code": "OMR_BUSY" })))
+            .set_body_json(serde_json::json!({ "code": "OMR_BUSY", "error": "sidecar is busy" })))
         .mount(&mock_server)
         .await;
 

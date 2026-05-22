@@ -422,148 +422,87 @@ async fn test_post_student_login_cache_control() {
     app.shutdown().await;
 }
 
+#[tokio::test]
+async fn test_post_student_login_email_url_uses_fragment() {
+    // The login link emailed to the student must use a fragment (#token=), not a query
+    // param (?token=), so the token is never sent to the server in any request URL.
+    let app = common::spawn_app().await;
+    let email = "frag@test.com";
+    common::create_student_account(&app, email, "Frag").await;
+
+    app.client
+        .post(app.url("/student/login"))
+        .form(&[("email", email)])
+        .send()
+        .await
+        .unwrap();
+
+    let url = common::latest_mail_by_kind(&app, email, "student_login")
+        .await
+        .expect("should have sent a login email");
+    let url_str = url.as_str();
+    assert!(url_str.contains("#token="), "login email URL should use fragment: {url_str}");
+    assert!(!url_str.contains("?token="), "login email URL must not use query param: {url_str}");
+    app.shutdown().await;
+}
+
 // ---------------------------------------------------------------------------
 // GET /student/auth — validate only (no consumption)
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn test_get_student_auth_valid_token_renders_confirm_page() {
+    // After the fragment-auth change, GET /student/auth always serves the auth page + JS,
+    // regardless of any query params. The JS reads #token from the fragment and auto-submits.
     let app = common::spawn_app().await;
     let student_id = common::create_student_account(&app, "ga@test.com", "GA").await;
     let token = common::issue_login_token_for(&app, student_id).await;
+    let _ = token; // token lives in the fragment, not used by GET
 
-    let resp = app
-        .client
-        .get(app.url(&format!("/student/auth?token={token}")))
-        .send()
-        .await
-        .unwrap();
-
-    assert_eq!(resp.status(), StatusCode::OK);
-    let no_cookie = !resp.headers().contains_key("set-cookie");
-    let body = resp.text().await.unwrap();
-    assert!(body.contains(r#"method="POST" action="/student/auth""#), "confirm form");
-    assert!(body.contains(r#"name="token""#), "hidden token field");
-    assert!(no_cookie, "GET should not set a cookie");
-    app.shutdown().await;
-}
-
-#[tokio::test]
-async fn test_get_student_auth_does_not_consume_token() {
-    let app = common::spawn_app().await;
-    let student_id = common::create_student_account(&app, "ga2@test.com", "GA2").await;
-    let token = common::issue_login_token_for(&app, student_id).await;
-
-    app.client
-        .get(app.url(&format!("/student/auth?token={token}")))
-        .send()
-        .await
-        .unwrap();
-
-    // Token should still be unconsumed
-    let (consumed_at,): (Option<i64>,) = sqlx::query_as(
-        "SELECT consumed_at FROM student_magic_links WHERE token_hash = $1",
-    )
-    .bind(hash_token(&token))
-    .fetch_one(&app.state.db)
-    .await
-    .unwrap();
-    assert!(consumed_at.is_none(), "GET should never consume the token");
-    app.shutdown().await;
-}
-
-#[tokio::test]
-async fn test_get_student_auth_expired_renders_expired_page() {
-    let app = common::spawn_app().await;
-    let student_id = common::create_student_account(&app, "ga3@test.com", "GA3").await;
-    let issued = issue_login_token(&app.state.db, StudentAccountId(student_id), -1)
-        .await
-        .unwrap();
-
-    let resp = app
-        .client
-        .get(app.url(&format!("/student/auth?token={}", issued.raw_token)))
-        .send()
-        .await
-        .unwrap();
-
-    assert_eq!(resp.status(), StatusCode::OK);
-    let no_cookie = !resp.headers().contains_key("set-cookie");
-    let body = resp.text().await.unwrap();
-    assert!(body.contains("expired") || body.contains("already been used"), "expired page");
-    assert!(no_cookie, "should not set cookie");
-    app.shutdown().await;
-}
-
-#[tokio::test]
-async fn test_get_student_auth_unknown_token_renders_expired_page() {
-    let app = common::spawn_app().await;
-    // Use a random-looking token that doesn't exist in DB
-    let fake_token = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
-
-    let resp = app
-        .client
-        .get(app.url(&format!("/student/auth?token={fake_token}")))
-        .send()
-        .await
-        .unwrap();
-
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = resp.text().await.unwrap();
-    assert!(body.contains("expired") || body.contains("already been used"), "should show expired page");
-    app.shutdown().await;
-}
-
-#[tokio::test]
-async fn test_get_student_auth_consumed_token_renders_expired_page() {
-    let app = common::spawn_app().await;
-    let student_id = common::create_student_account(&app, "ga4@test.com", "GA4").await;
-    let token = common::issue_login_token_for(&app, student_id).await;
-    // Consume it via POST
-    app.client
-        .post(app.url("/student/auth"))
-        .form(&[("token", &token)])
-        .send()
-        .await
-        .unwrap();
-
-    let resp = app
-        .client
-        .get(app.url(&format!("/student/auth?token={token}")))
-        .send()
-        .await
-        .unwrap();
-
-    let body = resp.text().await.unwrap();
-    assert!(body.contains("expired") || body.contains("already been used"), "should show expired page");
-    app.shutdown().await;
-}
-
-#[tokio::test]
-async fn test_get_student_auth_empty_token_param_renders_expired_page() {
-    let app = common::spawn_app().await;
-    let resp = app
-        .client
-        .get(app.url("/student/auth?token="))
-        .send()
-        .await
-        .unwrap();
-    let body = resp.text().await.unwrap();
-    assert!(body.contains("expired") || body.contains("already been used"));
-    app.shutdown().await;
-}
-
-#[tokio::test]
-async fn test_get_student_auth_missing_token_param_renders_expired_page() {
-    let app = common::spawn_app().await;
     let resp = app
         .client
         .get(app.url("/student/auth"))
         .send()
         .await
         .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    let no_cookie = !resp.headers().contains_key("set-cookie");
     let body = resp.text().await.unwrap();
-    assert!(body.contains("expired") || body.contains("already been used"));
+    assert!(body.contains("student-auth.js"), "should include student-auth.js script");
+    assert!(no_cookie, "GET should not set a cookie");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_get_student_auth_does_not_consume_token() {
+    // GET /student/auth does no DB work at all — just serves the auth page.
+    // Verify it never sets a session cookie (the only observable side-effect of consumption).
+    let app = common::spawn_app().await;
+    let resp = app.client.get(app.url("/student/auth")).send().await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(!resp.headers().contains_key("set-cookie"), "GET must never set a session cookie");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_get_student_auth_returns_auth_page_with_script() {
+    // GET /student/auth always returns 200 with the auth page and student-auth.js —
+    // token validation happens only at POST time. No query param, expired token,
+    // unknown token, empty param, or missing param changes this behaviour.
+    let app = common::spawn_app().await;
+    for path in &[
+        "/student/auth",
+        "/student/auth?token=",
+        "/student/auth?token=deadbeefdeadbeef",
+    ] {
+        let resp = app.client.get(app.url(path)).send().await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "GET {path} should always return 200");
+        let no_cookie = !resp.headers().contains_key("set-cookie");
+        let body = resp.text().await.unwrap();
+        assert!(body.contains("student-auth.js"), "GET {path} should serve auth page with script");
+        assert!(no_cookie, "GET {path} must not set a cookie");
+    }
     app.shutdown().await;
 }
 
@@ -690,6 +629,77 @@ async fn test_post_student_auth_expired_token_renders_expired_page() {
     let body = resp.text().await.unwrap();
     assert!(body.contains("expired") || body.contains("already been used"));
     assert!(no_cookie, "should not set cookie on failure");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_post_student_auth_unknown_token_shows_expired_page() {
+    let app = common::spawn_app().await;
+    let fake_token = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+
+    let resp = app
+        .client
+        .post(app.url("/student/auth"))
+        .form(&[("token", fake_token)])
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(!resp.headers().contains_key("set-cookie"), "should not set cookie for unknown token");
+    let body = resp.text().await.unwrap();
+    assert!(body.contains("expired") || body.contains("already been used"), "should show expired page");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_post_student_auth_already_consumed_shows_expired_page() {
+    let app = common::spawn_app().await;
+    let student_id = common::create_student_account(&app, "ac@test.com", "AC").await;
+    let token = common::issue_login_token_for(&app, student_id).await;
+
+    // First POST: consumes the token
+    app.client
+        .post(app.url("/student/auth"))
+        .form(&[("token", &token)])
+        .send()
+        .await
+        .unwrap();
+
+    // Second POST: token already consumed
+    let resp = app
+        .client
+        .post(app.url("/student/auth"))
+        .form(&[("token", &token)])
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(!resp.headers().contains_key("set-cookie"), "should not set cookie for consumed token");
+    let body = resp.text().await.unwrap();
+    assert!(body.contains("expired") || body.contains("already been used"), "should show expired page");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_login_rate_limit_oversized_cf_connecting_ip_accepted() {
+    // An oversized CF-Connecting-IP header (> 45 chars) must not cause a 500 or rejection.
+    // The server falls back to the socket IP and the request succeeds normally.
+    let app = common::spawn_app().await;
+    let oversized_ip = "a".repeat(100); // well beyond the 45-char cap
+
+    let resp = app
+        .client
+        .post(app.url("/student/login"))
+        .header("CF-Connecting-IP", &oversized_ip)
+        .form(&[("email", "oversize@test.com")])
+        .send()
+        .await
+        .unwrap();
+
+    // Should return 200 (unknown email, no enumeration) — not a 500 or 400
+    assert_eq!(resp.status(), StatusCode::OK, "oversized CF-Connecting-IP should not crash the handler");
     app.shutdown().await;
 }
 
@@ -1050,29 +1060,20 @@ async fn test_login_email_from_db_not_input() {
 }
 
 #[tokio::test]
-async fn test_get_student_auth_token_is_query_param_not_path() {
-    // Confirm the validate route is GET with query param, not a path segment.
+async fn test_get_student_auth_ignores_query_params() {
+    // GET /student/auth always returns the auth page regardless of any query params.
+    // Token validation happens only at POST time.
     let app = common::spawn_app().await;
-    let student_id = common::create_student_account(&app, "qp@test.com", "QP").await;
-    let token = common::issue_login_token_for(&app, student_id).await;
-
-    // Access via query param should work
     let resp = app
         .client
-        .get(app.url(&format!("/student/auth?token={token}")))
+        .get(app.url("/student/auth?token=anything"))
         .send()
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-
-    // Token should still be unconsumed (GET doesn't consume)
-    let (consumed_at,): (Option<i64>,) = sqlx::query_as(
-        "SELECT consumed_at FROM student_magic_links WHERE token_hash = $1",
-    )
-    .bind(hash_token(&token))
-    .fetch_one(&app.state.db)
-    .await
-    .unwrap();
-    assert!(consumed_at.is_none());
+    let no_cookie = !resp.headers().contains_key("set-cookie");
+    let body = resp.text().await.unwrap();
+    assert!(body.contains("student-auth.js"), "should always serve auth page");
+    assert!(no_cookie, "GET must not set a cookie");
     app.shutdown().await;
 }

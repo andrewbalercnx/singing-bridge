@@ -172,7 +172,8 @@ pub async fn post_student_login(
 }
 
 fn build_auth_url(base: &url::Url, raw_token: &str) -> String {
-    format!("{}/student/auth?token={}", base.as_str().trim_end_matches('/'), raw_token)
+    // Use fragment (#) so the token is never sent to the server in any request URL.
+    format!("{}/student/auth#token={}", base.as_str().trim_end_matches('/'), raw_token)
 }
 
 fn peer_ip_string(
@@ -184,7 +185,11 @@ fn peer_ip_string(
         headers
             .get("CF-Connecting-IP")
             .and_then(|v| v.to_str().ok())
-            .map(|s| s.trim().to_string())
+            .map(|s| {
+                let t = s.trim();
+                // Cap at 45 chars (IPv6 max 39 + padding) to bound DB key size.
+                if t.len() > 45 { addr.ip().to_string() } else { t.to_string() }
+            })
             .unwrap_or_else(|| addr.ip().to_string())
     } else {
         addr.ip().to_string()
@@ -192,59 +197,25 @@ fn peer_ip_string(
 }
 
 // ---------------------------------------------------------------------------
-// GET /student/auth?token=… — validate only, render confirm page
+// GET /student/auth — serve the fragment-auth page (token never in query string)
 // ---------------------------------------------------------------------------
 
-#[derive(Deserialize)]
-pub struct AuthQuery {
-    pub token: Option<String>,
-}
+const STUDENT_AUTH_PAGE: &str = concat!(
+    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">",
+    "<title>Sign in — singing-bridge</title>",
+    "<link rel=\"stylesheet\" href=\"/assets/styles.css\"></head>",
+    "<body><main>",
+    "<h1>Signing in\u{2026}</h1>",
+    "<p id=\"status\">Just a moment.</p>",
+    "<form id=\"student-auth-form\" method=\"POST\" action=\"/student/auth\" hidden>",
+    "<input type=\"hidden\" id=\"student-auth-token\" name=\"token\" value=\"\">",
+    "</form>",
+    "<script src=\"/assets/student-auth.js\"></script>",
+    "</main></body></html>",
+);
 
-pub async fn get_student_auth(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Query(query): axum::extract::Query<AuthQuery>,
-) -> Response {
-    let token = match query.token.as_deref().filter(|s| !s.is_empty()) {
-        Some(t) => t.to_string(),
-        None => return html_no_store(EXPIRED_PAGE),
-    };
-
-    // Validate without consuming.
-    let hash = hash_token(&token);
-    let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let valid = sqlx::query_as::<_, (Option<i64>, i64)>(
-        "SELECT consumed_at, expires_at FROM student_magic_links WHERE token_hash = $1",
-    )
-    .bind(&hash)
-    .fetch_optional(&state.db)
-    .await
-    .ok()
-    .flatten()
-    .map(|(consumed_at, expires_at)| consumed_at.is_none() && expires_at > now)
-    .unwrap_or(false);
-
-    if !valid {
-        return html_no_store(EXPIRED_PAGE);
-    }
-
-    // Token is valid — render confirm form (POST will consume).
-    let escaped_token = html_escape_attr(&token);
-    let body = format!(
-        concat!(
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">",
-            "<title>Sign in — singing-bridge</title>",
-            "<link rel=\"stylesheet\" href=\"/assets/styles.css\"></head>",
-            "<body><main>",
-            "<h1>Sign in to singing-bridge</h1>",
-            "<p>Click the button below to complete signing in.</p>",
-            "<form method=\"POST\" action=\"/student/auth\">",
-            "<input type=\"hidden\" name=\"token\" value=\"{token}\">",
-            "<button type=\"submit\">Sign in</button>",
-            "</form></main></body></html>",
-        ),
-        token = escaped_token
-    );
-    html_no_store(body)
+pub async fn get_student_auth() -> Response {
+    html_no_store(STUDENT_AUTH_PAGE)
 }
 
 // ---------------------------------------------------------------------------

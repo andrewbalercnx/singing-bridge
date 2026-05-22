@@ -1,0 +1,101 @@
+// File: web/assets/tests/student-auth.test.js
+// Purpose: Unit tests for student-auth.js: hash extraction, form auto-submit,
+//          history cleanup, and XSS safety of hidden input assignment.
+// Last updated: Sprint 32D (2026-05-22) -- initial: 4 tests for hash extraction, form submit, history, XSS
+
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+// ---------------------------------------------------------------------------
+// Minimal DOM + browser API stubs
+// ---------------------------------------------------------------------------
+
+function makeForm() {
+    let submitted = false;
+    return {
+        tag: 'form',
+        submit() { submitted = true; },
+        get submitted() { return submitted; },
+    };
+}
+
+function makeInput() {
+    let _value = '';
+    let _innerHTML = null; // sentinel — must never be set
+    return {
+        tag: 'input',
+        get value() { return _value; },
+        set value(v) { _value = v; },
+        get innerHTML() { return _innerHTML; },
+        set innerHTML(v) { _innerHTML = v; },
+        get outerHTML() { return _innerHTML; },
+        set outerHTML(v) { _innerHTML = v; },
+    };
+}
+
+function makeStatus() {
+    return { tag: 'p', textContent: '' };
+}
+
+function loadScript(hash, historyStub) {
+    const form = makeForm();
+    const inputEl = makeInput();
+    const status = makeStatus();
+    const history = historyStub || { calls: [], replaceState(...args) { this.calls.push(args); } };
+
+    global.window = { location: { hash } };
+    global.location = { hash };
+    global.history = history;
+    global.document = {
+        getElementById(id) {
+            if (id === 'student-auth-form') return form;
+            if (id === 'student-auth-token') return inputEl;
+            if (id === 'status') return status;
+            return null;
+        },
+    };
+
+    const key = require.resolve('../student-auth.js');
+    delete require.cache[key];
+    require('../student-auth.js');
+
+    return { form, inputEl, status, history };
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+test('student-auth extracts token from hash and submits form', () => {
+    const rawToken = 'abc123def456';
+    const { form, inputEl } = loadScript(`#token=${rawToken}`);
+    assert.equal(inputEl.value, rawToken, 'hidden input value should be the raw token');
+    assert.ok(form.submitted, 'form.submit() should have been called');
+});
+
+test('student-auth with empty hash does not submit form', () => {
+    const { form, status } = loadScript('');
+    assert.ok(!form.submitted, 'form.submit() must not be called when hash is empty');
+    assert.ok(status.textContent.length > 0, 'status text should be updated when hash is missing');
+});
+
+test('student-auth clears token from history before submit', () => {
+    const rawToken = 'tokenxyz';
+    const history = { calls: [], replaceState(...args) { this.calls.push(args); } };
+    const { form } = loadScript(`#token=${rawToken}`, history);
+    assert.ok(form.submitted, 'form should be submitted');
+    assert.equal(history.calls.length, 1, 'history.replaceState should be called exactly once');
+    assert.equal(history.calls[0][2], '/student/auth', 'history should be replaced with /student/auth');
+});
+
+test('student-auth sets input value not innerHTML', () => {
+    const rawToken = '<script>alert(1)</script>';
+    const encoded = encodeURIComponent(rawToken);
+    const { inputEl } = loadScript(`#token=${encoded}`);
+    // value must be set via assignment to .value (safe), not via innerHTML/outerHTML
+    assert.equal(inputEl.value, rawToken, 'decodeURIComponent applied to .value');
+    assert.equal(inputEl.innerHTML, null, 'innerHTML must never be assigned');
+    assert.equal(inputEl.outerHTML, null, 'outerHTML must never be assigned');
+});

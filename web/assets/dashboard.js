@@ -163,6 +163,43 @@
 
   var studentsList = document.getElementById('students-list');
 
+  function _buildStudentRow(s, slug) {
+    var li = document.createElement('li');
+    li.className = 'sb-list__item';
+    var name = document.createElement('span');
+    name.className = 'sb-list__title';
+    name.textContent = s.display_name || s.email;
+    var meta = document.createElement('span');
+    meta.className = 'sb-list__meta';
+    meta.textContent = s.session_count === 1 ? '1 session' : s.session_count + ' sessions';
+    var spacer = document.createElement('span');
+    spacer.className = 'sb-list__spacer';
+    var revokeBtn = document.createElement('button');
+    revokeBtn.type = 'button';
+    revokeBtn.className = 'sb-btn sb-btn--sm sb-btn--ghost';
+    revokeBtn.textContent = 'Revoke';
+    var revokeStatus = document.createElement('span');
+    revokeStatus.className = 'sb-list__meta';
+    revokeStatus.hidden = true;
+    revokeBtn.addEventListener('click', function () {
+      if (revokeBtn.disabled) return;
+      revokeBtn.disabled = true;
+      fetch('/teach/' + slug + '/students/' + s.student_id + '/revoke', {
+        method: 'POST',
+        credentials: 'include',
+      }).then(function (r) {
+        if (!r.ok) throw new Error('revoke failed');
+        if (li.parentNode) li.parentNode.removeChild(li);
+      }).catch(function () {
+        revokeBtn.disabled = false;
+        revokeStatus.textContent = 'Could not revoke';
+        revokeStatus.hidden = false;
+      });
+    });
+    li.append(name, meta, spacer, revokeBtn, revokeStatus);
+    return li;
+  }
+
   function renderStudents(data) {
     if (!studentsList) return;
     studentsList.replaceChildren();
@@ -183,40 +220,7 @@
       ul.className = 'sb-list';
       var cap = 10;
       students.slice(0, cap).forEach(function (s) {
-        var li = document.createElement('li');
-        li.className = 'sb-list__item';
-        var name = document.createElement('span');
-        name.className = 'sb-list__title';
-        name.textContent = s.display_name || s.email;
-        var meta = document.createElement('span');
-        meta.className = 'sb-list__meta';
-        meta.textContent = s.session_count === 1 ? '1 session' : s.session_count + ' sessions';
-        var spacer = document.createElement('span');
-        spacer.className = 'sb-list__spacer';
-        var revokeBtn = document.createElement('button');
-        revokeBtn.type = 'button';
-        revokeBtn.className = 'sb-btn sb-btn--sm sb-btn--ghost';
-        revokeBtn.textContent = 'Revoke';
-        var revokeStatus = document.createElement('span');
-        revokeStatus.className = 'sb-list__meta';
-        revokeStatus.hidden = true;
-        revokeBtn.addEventListener('click', function () {
-          if (revokeBtn.disabled) return;
-          revokeBtn.disabled = true;
-          fetch('/teach/' + slug + '/students/' + s.student_id + '/revoke', {
-            method: 'POST',
-            credentials: 'include',
-          }).then(function (r) {
-            if (!r.ok) throw new Error('revoke failed');
-            if (li.parentNode) li.parentNode.removeChild(li);
-          }).catch(function () {
-            revokeBtn.disabled = false;
-            revokeStatus.textContent = 'Could not revoke';
-            revokeStatus.hidden = false;
-          });
-        });
-        li.append(name, meta, spacer, revokeBtn, revokeStatus);
-        ul.appendChild(li);
+        ul.appendChild(_buildStudentRow(s, slug));
       });
       studentsList.appendChild(ul);
       if (students.length > cap) {

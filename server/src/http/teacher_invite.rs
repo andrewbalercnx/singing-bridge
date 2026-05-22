@@ -157,6 +157,36 @@ pub struct StudentsResponse {
     pub pending_invitations: Vec<PendingInviteRow>,
 }
 
+async fn query_pending_invitations(
+    pool: &sqlx::PgPool,
+    teacher_id: TeacherId,
+) -> crate::error::Result<Vec<PendingInviteRow>> {
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let inv_rows: Vec<(i64, String, i64, i64)> = sqlx::query_as(
+        "SELECT id, invited_email, sent_at, expires_at
+         FROM student_invitations
+         WHERE teacher_id = $1
+           AND accepted_at IS NULL
+           AND expires_at > $2
+         ORDER BY sent_at DESC
+         LIMIT 20",
+    )
+    .bind(teacher_id)
+    .bind(now)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(inv_rows
+        .into_iter()
+        .map(|(id, invited_email, sent_at, expires_at)| PendingInviteRow {
+            invitation_id: id,
+            invited_email,
+            sent_at,
+            expires_at,
+        })
+        .collect())
+}
+
 /// GET /teach/:slug/students — list active students and pending invitations.
 pub async fn get_teacher_students(
     State(state): State<Arc<AppState>>,
@@ -194,31 +224,7 @@ pub async fn get_teacher_students(
         })
         .collect();
 
-    // Pending invitations: separate query, capped at 20.
-    let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let inv_rows: Vec<(i64, String, i64, i64)> = sqlx::query_as(
-        "SELECT id, invited_email, sent_at, expires_at
-         FROM student_invitations
-         WHERE teacher_id = $1
-           AND accepted_at IS NULL
-           AND expires_at > $2
-         ORDER BY sent_at DESC
-         LIMIT 20",
-    )
-    .bind(teacher_id)
-    .bind(now)
-    .fetch_all(&state.db)
-    .await?;
-
-    let pending_invitations: Vec<PendingInviteRow> = inv_rows
-        .into_iter()
-        .map(|(id, invited_email, sent_at, expires_at)| PendingInviteRow {
-            invitation_id: id,
-            invited_email,
-            sent_at,
-            expires_at,
-        })
-        .collect();
+    let pending_invitations = query_pending_invitations(&state.db, teacher_id).await?;
 
     let body = StudentsResponse { students, pending_invitations };
     let mut resp = Json(body).into_response();

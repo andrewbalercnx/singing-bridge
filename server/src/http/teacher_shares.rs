@@ -20,9 +20,8 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::auth::resolve_teacher_from_cookie;
 use crate::error::{AppError, Result};
-use crate::http::library::require_slug_owner;
+use crate::http::library::{require_auth, require_slug_owner};
 use crate::state::AppState;
 
 // ---------------------------------------------------------------------------
@@ -41,7 +40,7 @@ pub(crate) async fn list_shares(
     Path((slug, asset_id)): Path<(String, i64)>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let teacher_id = require_teacher_auth(&state, &headers).await?;
+    let teacher_id = require_auth(&state, &headers).await?;
     require_slug_owner(&state, teacher_id, &slug).await?;
     require_asset_owner(&state, teacher_id, asset_id).await?;
 
@@ -80,7 +79,7 @@ pub(crate) async fn post_shares(
     headers: HeaderMap,
     Json(body): Json<PostSharesBody>,
 ) -> Result<Response> {
-    let teacher_id = require_teacher_auth(&state, &headers).await?;
+    let teacher_id = require_auth(&state, &headers).await?;
     require_slug_owner(&state, teacher_id, &slug).await?;
     require_asset_owner(&state, teacher_id, asset_id).await?;
 
@@ -93,37 +92,23 @@ pub(crate) async fn post_shares(
     }
 
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let mut shared_count = 0i64;
+    let result = sqlx::query(
+        "INSERT INTO accompaniment_shares (accompaniment_id, student_id, shared_by, shared_at)
+         SELECT $1, ts.student_id, $2, $3
+         FROM teacher_students ts
+         WHERE ts.teacher_id = $2
+           AND ts.student_id = ANY($4)
+           AND ts.status = 'active'
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(asset_id)
+    .bind(teacher_id)
+    .bind(now)
+    .bind(&body.student_ids[..])
+    .execute(&state.db)
+    .await?;
 
-    for student_id in &body.student_ids {
-        // Only share with students who have an active relationship with this teacher.
-        let active: Option<(i64,)> = sqlx::query_as(
-            "SELECT student_id FROM teacher_students
-             WHERE teacher_id = $1 AND student_id = $2 AND status = 'active'",
-        )
-        .bind(teacher_id)
-        .bind(student_id)
-        .fetch_optional(&state.db)
-        .await?;
-
-        if active.is_none() {
-            continue;
-        }
-
-        let result = sqlx::query(
-            "INSERT INTO accompaniment_shares (accompaniment_id, student_id, shared_by, shared_at)
-             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
-        )
-        .bind(asset_id)
-        .bind(student_id)
-        .bind(teacher_id)
-        .bind(now)
-        .execute(&state.db)
-        .await?;
-
-        shared_count += result.rows_affected() as i64;
-    }
-
+    let shared_count = result.rows_affected() as i64;
     Ok(Json(serde_json::json!({ "shared_count": shared_count })).into_response())
 }
 
@@ -136,7 +121,7 @@ pub(crate) async fn delete_share(
     Path((slug, asset_id, student_id)): Path<(String, i64, i64)>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let teacher_id = require_teacher_auth(&state, &headers).await?;
+    let teacher_id = require_auth(&state, &headers).await?;
     require_slug_owner(&state, teacher_id, &slug).await?;
     require_asset_owner(&state, teacher_id, asset_id).await?;
 
@@ -160,12 +145,6 @@ pub(crate) async fn delete_share(
 // ---------------------------------------------------------------------------
 // Auth helpers
 // ---------------------------------------------------------------------------
-
-async fn require_teacher_auth(state: &AppState, headers: &HeaderMap) -> Result<i64> {
-    resolve_teacher_from_cookie(&state.db, headers)
-        .await
-        .ok_or(AppError::Unauthorized)
-}
 
 async fn require_asset_owner(state: &AppState, teacher_id: i64, asset_id: i64) -> Result<()> {
     let row: Option<(i64,)> = sqlx::query_as(

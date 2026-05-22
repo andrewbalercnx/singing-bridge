@@ -27,7 +27,6 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::auth::student::{resolve_student_from_cookie, StudentAccountId};
-use crate::blob::BlobStore;
 use crate::error::{AppError, Result};
 use crate::state::AppState;
 
@@ -196,7 +195,15 @@ pub(crate) async fn post_student_upload(
         .get("x-title")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("Untitled")
+        .trim()
         .to_string();
+
+    if title.is_empty() {
+        return Err(AppError::BadRequest("X-Title must not be empty or whitespace-only".into()));
+    }
+    if title.len() > 255 {
+        return Err(AppError::BadRequest("X-Title exceeds 255-byte limit".into()));
+    }
 
     state
         .blob
@@ -450,15 +457,17 @@ pub(crate) async fn get_student_shared_token(
 ) -> Result<Response> {
     let student_id = require_student_auth(&state, &headers).await?;
 
-    // Verify the student has an active share for this accompaniment.
+    // Verify the student has an active share for this accompaniment and it is not deleted.
     let share: Option<(i64,)> = sqlx::query_as(
         "SELECT s.accompaniment_id
          FROM accompaniment_shares s
          JOIN teacher_students ts ON ts.teacher_id = s.shared_by
                                  AND ts.student_id = s.student_id
+         JOIN accompaniments a ON a.id = s.accompaniment_id
          WHERE s.accompaniment_id = $1
            AND s.student_id = $2
-           AND ts.status = 'active'",
+           AND ts.status = 'active'
+           AND a.deleted_at IS NULL",
     )
     .bind(accompaniment_id)
     .bind(student_id.0)
@@ -695,5 +704,27 @@ mod tests {
     fn test_parse_mp3_duration_parse_failure_returns_none() {
         let buf = b"\x00\x00\x00\x00garbage bytes"; // not a valid MP3
         assert_eq!(parse_mp3_duration(buf), None);
+    }
+
+    #[test]
+    fn test_parse_mp3_duration_free_bitrate_index_0_returns_none() {
+        // Bitrate index 0 = free bitrate (MPEG1_L3_BITRATES_KBPS[0] = 0) → None
+        let mut buf = vec![0u8; 1024];
+        buf[0] = 0xFF;
+        buf[1] = 0xFB;
+        buf[2] = 0x00; // upper nibble 0x0 = index 0
+        buf[3] = 0x00;
+        assert_eq!(parse_mp3_duration(&buf), None);
+    }
+
+    #[test]
+    fn test_parse_mp3_duration_bad_bitrate_index_15_returns_none() {
+        // Bitrate index 15 = bad bitrate (MPEG1_L3_BITRATES_KBPS[15] = 0) → None
+        let mut buf = vec![0u8; 1024];
+        buf[0] = 0xFF;
+        buf[1] = 0xFB;
+        buf[2] = 0xF0; // upper nibble 0xF = index 15
+        buf[3] = 0x00;
+        assert_eq!(parse_mp3_duration(&buf), None);
     }
 }

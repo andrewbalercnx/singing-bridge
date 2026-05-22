@@ -26,13 +26,7 @@ pub const STUDENT_BLOB_GRACE_SECS: i64 = 30 * 86_400;
 /// How often the loop wakes up (seconds).
 const LOOP_INTERVAL_SECS: u64 = 300;
 
-/// Purge soft-deleted rows from `table` whose blob grace period has elapsed.
-/// For each matching row, deletes the blob then nulls blob_key.
-/// If blob.delete() fails, retains blob_key for the next cycle (retry semantics).
-/// Returns the number of rows successfully purged.
-///
-/// # Arguments
-/// - `table`: static table name — no user input enters the query.
+/// Purge soft-deleted blob rows from `table`; retains blob_key on delete failure for retry.
 async fn purge_soft_deleted_table(
     db: &PgPool,
     blob: &Arc<dyn BlobStore>,
@@ -86,41 +80,8 @@ pub async fn run_one_cleanup_cycle(
     let cutoff = now - BLOB_GRACE_SECS;
     let student_cutoff = now - STUDENT_BLOB_GRACE_SECS;
 
-    // Purge soft-deleted session recordings (1-day grace).
-    let mut purged = 0usize;
-    let rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id, blob_key FROM recordings
-         WHERE deleted_at IS NOT NULL
-           AND deleted_at < $1
-           AND blob_key IS NOT NULL",
-    )
-    .bind(cutoff)
-    .fetch_all(db)
-    .await
-    .map_err(|e| crate::error::AppError::Internal(e.to_string().into()))?;
-
-    for (id, key) in rows {
-        match blob.delete(&key).await {
-            Ok(()) => {
-                if let Err(e) = sqlx::query(
-                    "UPDATE recordings SET blob_key = NULL WHERE id = $1",
-                )
-                .bind(id)
-                .execute(db)
-                .await
-                {
-                    tracing::warn!(recording_id = id, error = %e, "cleanup: failed to null blob_key after delete");
-                } else {
-                    purged += 1;
-                }
-            }
-            Err(e) => {
-                tracing::warn!(recording_id = id, error = %e, "cleanup: BlobStore::delete failed; retaining blob_key");
-            }
-        }
-    }
-
-    // Purge soft-deleted student assets and practice recordings (30-day grace).
+    // Purge soft-deleted recordings (1-day grace), student assets and practice recordings (30-day grace).
+    let mut purged = purge_soft_deleted_table(db, blob, "recordings", cutoff).await;
     purged += purge_soft_deleted_table(db, blob, "student_assets", student_cutoff).await;
     purged += purge_soft_deleted_table(db, blob, "practice_recordings", student_cutoff).await;
 

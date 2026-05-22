@@ -507,7 +507,7 @@ test('runOmr_409_shows_already_done', async function () {
     lib.runOmr(1, omrBtn, statusEl, variantListEl, '/base', makeBannerEl());
     setTimeout(resolve, 30);
   });
-  assert.ok(omrBtn.textContent.toLowerCase().indexOf('already') !== -1, 'button must show already-done message');
+  assert.equal(omrBtn.textContent, 'Already read', 'button must show already-done message');
   delete globalThis.fetch;
 });
 
@@ -555,8 +555,8 @@ test('renderOmrSlot_uses_textContent_not_innerHTML', function () {
 // renderOmrSlot state coverage
 test('renderOmrSlot_running_state', function () {
   var el = lib.renderOmrSlot({ id: 2, omr_state: 'running' });
-  assert.ok(el.className.indexOf('running') !== -1, 'class must include running modifier');
-  assert.ok(el.textContent.toLowerCase().indexOf('reading') !== -1, 'text must indicate in-progress reading');
+  assert.equal(el.className, 'omr-status-slot omr-status-slot--running', 'class must be the running modifier');
+  assert.equal(el.textContent, 'Reading score…', 'text must indicate in-progress reading');
 });
 
 test('renderOmrSlot_done_state_is_empty', function () {

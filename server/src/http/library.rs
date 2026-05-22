@@ -1452,7 +1452,7 @@ pub(crate) async fn get_media(
 // Helpers
 // ---------------------------------------------------------------------------
 
-async fn require_auth(state: &AppState, headers: &HeaderMap) -> Result<i64> {
+pub(crate) async fn require_auth(state: &AppState, headers: &HeaderMap) -> Result<i64> {
     resolve_teacher_from_cookie(&state.db, headers)
         .await
         .ok_or(AppError::Unauthorized)

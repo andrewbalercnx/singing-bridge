@@ -328,6 +328,61 @@ async fn test_student_upload_stores_blob_and_row() {
     app.shutdown().await;
 }
 
+#[tokio::test]
+async fn test_student_upload_empty_title_400() {
+    let app = common::spawn_app().await;
+    let student_id = common::create_student_account(&app, "emptitle@test.com", "EmptyTitle").await;
+    let cookie = common::issue_student_session(&app, student_id).await;
+    let wav_body = make_wav_body();
+    let r = app.client
+        .post(app.url("/api/student/library/upload"))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .header("x-title", "")
+        .body(wav_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400, "empty X-Title should return 400");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_student_upload_whitespace_only_title_400() {
+    let app = common::spawn_app().await;
+    let student_id = common::create_student_account(&app, "wstitle@test.com", "WsTitle").await;
+    let cookie = common::issue_student_session(&app, student_id).await;
+    let wav_body = make_wav_body();
+    let r = app.client
+        .post(app.url("/api/student/library/upload"))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .header("x-title", "   ")
+        .body(wav_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400, "whitespace-only X-Title should return 400");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_student_upload_too_long_title_400() {
+    let app = common::spawn_app().await;
+    let student_id = common::create_student_account(&app, "longtitle@test.com", "LongTitle").await;
+    let cookie = common::issue_student_session(&app, student_id).await;
+    let wav_body = make_wav_body();
+    let long_title = "a".repeat(256); // 256 bytes, over the 255-byte limit
+    let r = app.client
+        .post(app.url("/api/student/library/upload"))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .header("x-title", &long_title)
+        .body(wav_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400, "256-byte X-Title should return 400");
+    app.shutdown().await;
+}
+
 // -------------------------------------------------------------------------
 // GET /api/student/library/own
 // -------------------------------------------------------------------------
@@ -640,6 +695,40 @@ async fn test_student_delete_already_deleted_404() {
         .await
         .unwrap();
     assert_eq!(r.status(), 404, "deleting already-deleted asset should return 404");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_student_delete_null_blob_key_succeeds() {
+    // A row whose blob_key was already nulled by cleanup must still soft-delete cleanly.
+    let app = common::spawn_app().await;
+    let student_id = common::create_student_account(&app, "delnull@test.com", "DelNull").await;
+    let cookie = common::issue_student_session(&app, student_id).await;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let (asset_id,): (i64,) = sqlx::query_as(
+        "INSERT INTO student_assets (student_id, title, mime_type, file_size_bytes, blob_key, created_at)
+         VALUES ($1, 'already purged', 'audio/wav', 1000, NULL, $2) RETURNING id",
+    )
+    .bind(student_id)
+    .bind(now)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    let r = app.client
+        .delete(app.url(&format!("/api/student/library/own/{asset_id}")))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204, "deleting a blob_key=NULL asset should return 204");
+    let (deleted_at,): (Option<i64>,) = sqlx::query_as(
+        "SELECT deleted_at FROM student_assets WHERE id = $1",
+    )
+    .bind(asset_id)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert!(deleted_at.is_some(), "row should be soft-deleted even when blob_key was NULL");
     app.shutdown().await;
 }
 
@@ -1132,6 +1221,92 @@ async fn test_student_list_shared_excludes_deleted_accompaniment() {
         items.iter().all(|i| i["id"].as_i64() != Some(fx.asset_id)),
         "deleted accompaniment should not appear in shared list"
     );
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_student_list_shared_excludes_deleted_variant() {
+    // Seed two variants; soft-delete one; assert only the live variant appears.
+    let app = common::spawn_app().await;
+    let _teacher_cookie = app.signup_teacher("t_dv@test.com", "room-dv").await;
+    let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-dv'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let sid = common::create_student_account(&app, "delvar@test.com", "DelVar").await;
+    let cookie = common::issue_student_session(&app, sid).await;
+    common::create_teacher_student_relationship(&app, teacher_id, sid).await;
+    let fx = common::seed_accompaniment_asset(&app, teacher_id).await;
+    // Add a second variant that will stay live
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let (live_variant_id,): (i64,) = sqlx::query_as(
+        "INSERT INTO accompaniment_variants
+             (accompaniment_id, label, wav_blob_key, tempo_pct, transpose_semitones, respect_repeats, created_at)
+         VALUES ($1, 'Live', 'live-blob', 100, 0, 0, $2) RETURNING id",
+    )
+    .bind(fx.asset_id)
+    .bind(now + 1)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    // Soft-delete the original variant
+    sqlx::query("UPDATE accompaniment_variants SET deleted_at = $1 WHERE id = $2")
+        .bind(now)
+        .bind(fx.variant_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    seed_share(&app, teacher_id, sid, fx.asset_id).await;
+    let r = app.client
+        .get(app.url("/api/student/library/shared"))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body: serde_json::Value = r.json().await.unwrap();
+    let items = body["accompaniments"].as_array().unwrap();
+    let item = items.iter().find(|i| i["id"].as_i64() == Some(fx.asset_id))
+        .expect("accompaniment should appear in shared list");
+    let variants = item["variants"].as_array().unwrap();
+    let variant_ids: Vec<i64> = variants.iter().filter_map(|v| v["id"].as_i64()).collect();
+    assert!(!variant_ids.contains(&fx.variant_id), "deleted variant must not appear in list");
+    assert!(variant_ids.contains(&live_variant_id), "live variant must appear in list");
+    assert_eq!(variants.len(), 1, "exactly one variant should be present");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_student_list_shared_ordering() {
+    // Shared list must be ordered by accompaniment id DESC (newest first).
+    let app = common::spawn_app().await;
+    let _teacher_cookie = app.signup_teacher("t_ord@test.com", "room-ord").await;
+    let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-ord'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let sid = common::create_student_account(&app, "ordst@test.com", "OrdSt").await;
+    let cookie = common::issue_student_session(&app, sid).await;
+    common::create_teacher_student_relationship(&app, teacher_id, sid).await;
+    let fx_a = common::seed_accompaniment_asset(&app, teacher_id).await;
+    let fx_b = common::seed_accompaniment_asset(&app, teacher_id).await;
+    seed_share(&app, teacher_id, sid, fx_a.asset_id).await;
+    seed_share(&app, teacher_id, sid, fx_b.asset_id).await;
+    let r = app.client
+        .get(app.url("/api/student/library/shared"))
+        .header("cookie", format!("sb_student_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body: serde_json::Value = r.json().await.unwrap();
+    let ids: Vec<i64> = body["accompaniments"].as_array().unwrap()
+        .iter()
+        .filter_map(|i| i["id"].as_i64())
+        .collect();
+    let pos_a = ids.iter().position(|&id| id == fx_a.asset_id).expect("fx_a in list");
+    let pos_b = ids.iter().position(|&id| id == fx_b.asset_id).expect("fx_b in list");
+    assert!(pos_b < pos_a, "newer accompaniment (higher id) must appear before older one");
     app.shutdown().await;
 }
 
@@ -1678,6 +1853,43 @@ async fn test_teacher_list_shares_empty() {
     let body: serde_json::Value = r.json().await.unwrap();
     let students = body["students"].as_array().unwrap();
     assert!(students.is_empty(), "should return empty list when no shares");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_teacher_list_shares_ordering() {
+    // Share list must be ordered by student display_name ASC.
+    let app = common::spawn_app().await;
+    let cookie = app.signup_teacher("t_lsord@test.com", "room-lsord").await;
+    let teacher_id: i64 = sqlx::query_scalar("SELECT id FROM teachers WHERE slug = 'room-lsord'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let sid_z = common::create_student_account(&app, "z-share@test.com", "Zoe").await;
+    let sid_a = common::create_student_account(&app, "a-share@test.com", "Alice").await;
+    common::create_teacher_student_relationship(&app, teacher_id, sid_z).await;
+    common::create_teacher_student_relationship(&app, teacher_id, sid_a).await;
+    let fx = common::seed_accompaniment_asset(&app, teacher_id).await;
+    seed_share(&app, teacher_id, sid_z, fx.asset_id).await;
+    seed_share(&app, teacher_id, sid_a, fx.asset_id).await;
+    let r = app.client
+        .get(app.url(&format!("/teach/room-lsord/library/assets/{}/shares", fx.asset_id)))
+        .header("cookie", format!("sb_session={cookie}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body: serde_json::Value = r.json().await.unwrap();
+    let names: Vec<&str> = body["students"].as_array().unwrap()
+        .iter()
+        .filter_map(|s| s["display_name"].as_str())
+        .collect();
+    let sorted = {
+        let mut s = names.clone();
+        s.sort_unstable();
+        s
+    };
+    assert_eq!(names, sorted, "shares must be listed in display_name ASC order");
     app.shutdown().await;
 }
 

@@ -1,6 +1,6 @@
 """File: sidecar/tests/test_audiveris_chunked.py
 Purpose: Unit tests for per-page chunked OMR fallback functions.
-Last updated: Sprint 37 (2026-05-23) -- initial: _is_export_failure, _merge_musicxml_pages, extract_bar_coords_for_output, _pdf_to_musicxml_chunked
+Last updated: Sprint 37 (2026-05-23) -- add timeout→chunked fallback and budget_secs tests
 """
 import sys
 import textwrap
@@ -18,6 +18,7 @@ from pipeline.audiveris import (
     _merge_musicxml_pages,
     _pdf_to_musicxml_chunked,
     extract_bar_coords_for_output,
+    pdf_to_musicxml,
 )
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
@@ -235,3 +236,66 @@ def test_pdf_to_musicxml_chunked_raises_when_all_pages_fail(tmp_path):
     ):
         with pytest.raises(RuntimeError, match="no MusicXML"):
             _pdf_to_musicxml_chunked("audiveris", pdf, out_dir)
+
+
+def test_pdf_to_musicxml_chunked_budget_stops_early(tmp_path):
+    """With a tight budget, chunked processing stops before processing all pages."""
+    import time as _time_mod
+
+    pdf = tmp_path / "input.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    out_dir = tmp_path / "omr_out"
+    out_dir.mkdir()
+
+    pages_processed = []
+
+    def fake_run_audiveris(cmd, pdf_path, chunk_dir, timeout=None):
+        pages_processed.append(chunk_dir.name)
+        _make_mxl(_PAGE1_XML, chunk_dir / "page.mxl")
+
+    # _AUDIVERIS_CHUNK_TIMEOUT defaults to 120.  budget=200.
+    # monotonic call sequence: start(0), page-1-check(0→0+120<200 proceed), page-2-check(120→120+120>=200 stop).
+    with (
+        patch("pipeline.audiveris._count_pdf_pages", return_value=5),
+        patch("pipeline.audiveris._extract_pdf_page", lambda src, n, dst: dst.write_bytes(b"")),
+        patch("pipeline.audiveris._run_audiveris", side_effect=fake_run_audiveris),
+        patch.object(_time_mod, "monotonic", side_effect=[0.0, 0.0, 120.0]),
+    ):
+        result = _pdf_to_musicxml_chunked("audiveris", pdf, out_dir, budget_secs=200)
+
+    # Only 1 page processed (budget check fires before page 2)
+    assert len(pages_processed) == 1
+    assert result.exists()
+
+
+# ---------------------------------------------------------------------------
+# pdf_to_musicxml timeout → chunked fallback
+# ---------------------------------------------------------------------------
+
+def test_pdf_to_musicxml_falls_back_to_chunked_on_timeout(tmp_path):
+    """When the whole-file run times out, pdf_to_musicxml retries page-by-page."""
+    pdf = tmp_path / "input.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    out_dir = tmp_path / "omr_out"
+    out_dir.mkdir()
+
+    def fake_run_audiveris(cmd, pdf_path, out_dir_inner, timeout=None):
+        if out_dir_inner == out_dir:
+            # Whole-file attempt: simulate timeout
+            raise RuntimeError("Audiveris timed out after 900s — score may be too long or complex")
+        # Per-page chunks succeed
+        _make_mxl(_PAGE1_XML, out_dir_inner / "page.mxl")
+
+    with (
+        patch("pipeline.audiveris._find_audiveris", return_value="audiveris"),
+        patch("pipeline.audiveris._count_pdf_pages", return_value=2),
+        patch("pipeline.audiveris._extract_pdf_page", lambda src, n, dst: dst.write_bytes(b"")),
+        patch("pipeline.audiveris._run_audiveris", side_effect=fake_run_audiveris),
+    ):
+        result = pdf_to_musicxml(pdf, out_dir)
+
+    assert result.exists()
+    root = ET.parse(result).getroot()
+    # 2 pages × 2 measures = 4 measures total
+    measures = root.find("part[@id='P1']").findall("measure")
+    assert len(measures) == 4

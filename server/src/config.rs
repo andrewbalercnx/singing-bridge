@@ -163,7 +163,7 @@ impl Config {
             student_upload_max_bytes: 100 * 1024 * 1024,
             media_token_ttl_secs: 3600,
             omr_poll_interval_ms: 2000,
-            omr_running_timeout_ms: 1_800_000,
+            omr_running_timeout_ms: 7_200_000,
             test_peer: true,
             test_peer_script: None,
             synthetic_peer_secret: None,

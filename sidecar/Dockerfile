@@ -1,6 +1,6 @@
 # File: sidecar/Dockerfile
 # Purpose: Production sidecar image — Python 3.12 + FluidSynth + Audiveris + ghostscript.
-# Last updated: Sprint 33 (2026-05-22) -- gunicorn timeout 300→960s (must exceed Audiveris 900s subprocess timeout)
+# Last updated: Sprint 37 (2026-05-23) -- gunicorn timeout 960→4500s to accommodate chunked OMR fallback
 
 FROM python:3.12-slim
 
@@ -43,4 +43,4 @@ ENV PYTHONUNBUFFERED=1
 
 EXPOSE 5050
 
-CMD ["gunicorn", "--bind", "0.0.0.0:5050", "--workers", "2", "--timeout", "960", "--access-logfile", "-", "app:app"]
+CMD ["gunicorn", "--bind", "0.0.0.0:5050", "--workers", "2", "--timeout", "4500", "--access-logfile", "-", "app:app"]

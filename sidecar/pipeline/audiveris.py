@@ -28,7 +28,7 @@ Invariants & gotchas:
   - Chunked output lands in chunk_NNN/ subdirs. extract_bar_coords_for_output
     detects this layout and overrides page numbers to match the original PDF.
 
-Last updated: Sprint 37 (2026-05-23) -- per-page chunked fallback for export failures; extract_bar_coords_for_output
+Last updated: Sprint 37 (2026-05-23) -- chunked fallback on timeout; Popen drain fix; budget_secs guard
 """
 from __future__ import annotations
 
@@ -162,6 +162,9 @@ def _downsample_pdf(pdf_path: Path, out_dir: Path) -> Path:
 
 _AUDIVERIS_TIMEOUT = int(os.environ.get("AUDIVERIS_TIMEOUT_SECS", "900"))
 _AUDIVERIS_CHUNK_TIMEOUT = int(os.environ.get("AUDIVERIS_CHUNK_TIMEOUT_SECS", "120"))
+# Budget for the entire chunked pass (seconds); avoids blowing past gunicorn's worker
+# timeout when a file has many pages.  Set to 0 to disable the budget.
+_AUDIVERIS_CHUNKED_TOTAL_SECS = int(os.environ.get("AUDIVERIS_CHUNKED_TOTAL_SECS", "3000"))
 
 
 def _is_export_failure(stderr: str) -> bool:
@@ -171,25 +174,36 @@ def _is_export_failure(stderr: str) -> bool:
 def _run_audiveris(cmd: str, pdf_path: Path, out_dir: Path, timeout: int | None = None) -> None:
     effective_timeout = timeout if timeout is not None else _AUDIVERIS_TIMEOUT
     try:
-        result = subprocess.run(
+        proc = subprocess.Popen(
             [cmd, "-batch", "-export", "-output", str(out_dir), str(pdf_path)],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=effective_timeout,
         )
+    except FileNotFoundError:
+        raise AudiverisMissing(f"audiveris binary not executable: {cmd!r}")
+
+    try:
+        stdout, stderr = proc.communicate(timeout=effective_timeout)
     except subprocess.TimeoutExpired:
+        proc.kill()
+        # Drain remaining output with a short timeout so we don't block
+        # waiting for the JVM to flush its buffers after SIGKILL.
+        try:
+            proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
         raise RuntimeError(
             f"Audiveris timed out after {effective_timeout}s — "
             "score may be too long or complex"
         )
-    except FileNotFoundError:
-        raise AudiverisMissing(f"audiveris binary not executable: {cmd!r}")
-    if result.returncode != 0:
-        combined = result.stdout + result.stderr
+
+    if proc.returncode != 0:
+        combined = stdout + stderr
         raise subprocess.CalledProcessError(
-            result.returncode,
+            proc.returncode,
             cmd,
-            output=result.stdout,
+            output=stdout,
             stderr=combined,
         )
 
@@ -327,12 +341,28 @@ def _merge_musicxml_pages(xml_paths: list[Path], out_path: Path) -> Path:
     return out_path
 
 
-def _pdf_to_musicxml_chunked(cmd: str, pdf_path: Path, out_dir: Path) -> Path:
-    """Per-page Audiveris fallback: split PDF, OMR each page, merge MusicXML."""
+def _pdf_to_musicxml_chunked(
+    cmd: str,
+    pdf_path: Path,
+    out_dir: Path,
+    budget_secs: int | None = None,
+) -> Path:
+    """Per-page Audiveris fallback: split PDF, OMR each page, merge MusicXML.
+
+    budget_secs — if set, stop starting new pages once elapsed + _AUDIVERIS_CHUNK_TIMEOUT
+    would exceed the budget.  Pages already in-flight are not interrupted.
+    """
+    import time
+
+    start = time.monotonic()
     n_pages = _count_pdf_pages(pdf_path)
     xml_paths: list[Path] = []
 
     for page_num in range(1, n_pages + 1):
+        if budget_secs:
+            elapsed = time.monotonic() - start
+            if elapsed + _AUDIVERIS_CHUNK_TIMEOUT >= budget_secs:
+                break
         chunk_dir = out_dir / f"chunk_{page_num:03d}"
         chunk_dir.mkdir(parents=True, exist_ok=True)
         page_pdf = chunk_dir / "page.pdf"
@@ -460,6 +490,13 @@ def pdf_to_musicxml(pdf_path: Path, out_dir: Path) -> Path:
             return _pdf_to_musicxml_chunked(cmd, pdf_path, out_dir)
         else:
             raise
+    except RuntimeError as exc:
+        if "timed out" in str(exc).lower():
+            # Whole-file attempt timed out; retry page-by-page with a time budget
+            # so the gunicorn worker timeout is not exceeded.
+            budget = _AUDIVERIS_CHUNKED_TOTAL_SECS if _AUDIVERIS_CHUNKED_TOTAL_SECS > 0 else None
+            return _pdf_to_musicxml_chunked(cmd, pdf_path, out_dir, budget_secs=budget)
+        raise
 
     mxl_files = sorted(out_dir.rglob("*.mxl"))
     if not mxl_files:

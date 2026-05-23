@@ -9,7 +9,7 @@
 //             All other sidecar error codes → SidecarBadInput (surfaces as 422).
 //             ZIP response from /rasterise is unzipped here; caller receives Vec<(filename, bytes)>.
 //             /omr response includes parts + bar_coords so Audiveris runs exactly once per PDF.
-// Last updated: Sprint 37 (2026-05-23) -- omr_multi method for multi-PDF assets
+// Last updated: Sprint 37 (2026-05-23) -- omr_multi method; 5000s timeout for chunked OMR
 
 use std::time::Duration;
 
@@ -173,12 +173,12 @@ impl SidecarClient {
         let form = reqwest::multipart::Form::new()
             .part("pdf", reqwest::multipart::Part::bytes(pdf.to_vec()).file_name("input.pdf"));
 
-        // OMR can take several minutes on complex scores; override the global 180s timeout.
-        // Must be longer than AUDIVERIS_TIMEOUT_SECS (900s default) + network margin.
+        // OMR can take a very long time on complex scores: 900s whole-file + 3000s chunked
+        // + gunicorn overhead.  Must exceed the gunicorn worker timeout (4500s).
         let resp = self
             .client
             .post(self.url("/omr"))
-            .timeout(Duration::from_secs(1000))
+            .timeout(Duration::from_secs(5000))
             .header("Authorization", self.auth())
             .multipart(form)
             .send()
@@ -218,7 +218,7 @@ impl SidecarClient {
         let resp = self
             .client
             .post(self.url("/omr-multi"))
-            .timeout(Duration::from_secs(1000))
+            .timeout(Duration::from_secs(5000))
             .header("Authorization", self.auth())
             .multipart(form)
             .send()

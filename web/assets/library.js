@@ -14,7 +14,7 @@
 //             initShareModal handler registered once at init — no listener accumulation.
 //             share modal: student display_name and asset title rendered via textContent (XSS guard).
 //             _resetShareModal zeroes all _shareModal* state between openings.
-// Last updated: Sprint 36 (2026-05-22) -- plain-English UI labels: Read score, Update audio, versions, Parts
+// Last updated: Sprint 37 (2026-05-23) -- failed OMR slot is tappable on mobile; text updated to "tap to retry"
 
 (function (root, factory) {
   'use strict';
@@ -172,7 +172,7 @@
       el.textContent = 'Reading score…';
     } else if (asset.omr_state === 'failed') {
       el.className = 'omr-status-slot omr-status-slot--failed';
-      el.textContent = 'Score reading failed — expand to retry';
+      el.textContent = 'Score reading failed — tap to retry';
     } else {
       el.className = 'omr-status-slot';
       el.textContent = '';
@@ -271,6 +271,17 @@
     });
 
     var omrSlot = renderOmrSlot(asset);
+    // On mobile the failed slot is the only visible tappable area — wire it to expand.
+    if (asset.omr_state === 'failed') {
+      omrSlot.setAttribute('role', 'button');
+      omrSlot.setAttribute('tabindex', '0');
+      (function (btn) {
+        omrSlot.addEventListener('click', function () { btn.click(); });
+        omrSlot.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); btn.click(); }
+        });
+      }(expandBtn));
+    }
     header.appendChild(expandBtn);
     header.appendChild(meta);
     header.appendChild(omrSlot);

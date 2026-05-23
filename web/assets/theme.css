@@ -9,7 +9,7 @@
  * Invariants: no colour, font, radius, or shadow literal in other CSS files —
  *             always a var(--sb-...). Dark surfaces (session UI) use the
  *             same tokens with a `.sb-theme-dark` scope flip.
- * Last updated: Sprint 30 (2026-05-15) -- session full-screen takeover (.sb-in-session); record button states.
+ * Last updated: Sprint 37 (2026-05-23) -- omr-status-slot--failed: tappable with underline; mobile flex-wrap for asset-header.
  */
 
 /* ============================================================
@@ -1287,6 +1287,27 @@
 }
 .asset-expand-btn:hover { color: var(--sb-fg-muted); }
 .asset-expand-btn:focus-visible { outline: 3px solid rgba(15,23,32,0.25); outline-offset: 2px; }
+
+.omr-status-slot--failed {
+  color: var(--sb-rose);
+  cursor: pointer;
+  font-size: var(--sb-text-sm);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+.omr-status-slot--failed:focus-visible { outline: 3px solid rgba(15,23,32,0.25); outline-offset: 2px; }
+/* On narrow viewports, wrap the failed slot below the title+controls row so it
+   gets its own tap-friendly full-width row instead of squeezing the expand button. */
+@media (max-width: 599px) {
+  .asset-header { flex-wrap: wrap; }
+  .omr-status-slot--failed {
+    width: 100%;
+    padding-top: var(--sb-space-2);
+    border-top: 1px solid var(--sb-border-subtle, var(--sb-border));
+    white-space: normal;
+  }
+}
 
 .asset-meta {
   color: var(--sb-fg-subtle);

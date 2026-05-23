@@ -19,6 +19,7 @@ from pipeline.audiveris import (
     _pdf_to_musicxml_chunked,
     extract_bar_coords_for_output,
     pdf_to_musicxml,
+    _extract_pdf_pages,
 )
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
@@ -305,42 +306,68 @@ def _make_mxl(xml_content: str, out_path: Path) -> None:
 
 
 def test_pdf_to_musicxml_chunked_merges_successful_pages(tmp_path):
-    """Two pages succeed; third fails; output merges the two."""
+    """Two single-page chunks succeed; third fails; output merges the two."""
     pdf = tmp_path / "input.pdf"
     pdf.write_bytes(b"%PDF-1.4 fake")
     out_dir = tmp_path / "omr_out"
     out_dir.mkdir()
-
-    def fake_count(path):
-        return 3
-
-    def fake_extract(source, page_num, dest):
-        dest.write_bytes(b"%PDF-1.4 page")
 
     call_count = [0]
 
     def fake_run_audiveris(cmd, pdf_path, out_dir_inner, timeout=None):
         call_count[0] += 1
         if call_count[0] == 2:
-            # Page 2 fails
+            # Chunk starting at page 2 fails
             import subprocess
             raise subprocess.CalledProcessError(1, cmd, output="", stderr="failed page")
-        # Pages 1 and 3 succeed: write an .mxl file
         _make_mxl(_PAGE1_XML, out_dir_inner / "page.mxl")
 
     with (
-        patch("pipeline.audiveris._count_pdf_pages", side_effect=fake_count),
-        patch("pipeline.audiveris._extract_pdf_page", side_effect=fake_extract),
+        patch("pipeline.audiveris._count_pdf_pages", return_value=3),
+        patch("pipeline.audiveris._extract_pdf_pages", lambda src, f, l, dst: dst.write_bytes(b"")),
         patch("pipeline.audiveris._run_audiveris", side_effect=fake_run_audiveris),
     ):
-        result = _pdf_to_musicxml_chunked("audiveris", pdf, out_dir)
+        result = _pdf_to_musicxml_chunked("audiveris", pdf, out_dir, chunk_pages=1)
 
     assert result.exists()
     root = ET.parse(result).getroot()
     measures = root.find("part[@id='Pv1']").findall("measure")
-    # 2 pages × 2 measures = 4 measures, numbered 1–4
+    # chunks 1 and 3 succeed × 2 measures each = 4 measures, numbered 1–4
     assert len(measures) == 4
     assert measures[-1].get("number") == "4"
+
+
+def test_pdf_to_musicxml_chunked_multi_page_chunks(tmp_path):
+    """4-page chunks produce multi-stave output from complex scores."""
+    pdf = tmp_path / "input.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    out_dir = tmp_path / "omr_out"
+    out_dir.mkdir()
+
+    extracted_ranges = []
+
+    def fake_extract_pages(src, first, last, dst):
+        extracted_ranges.append((first, last))
+        dst.write_bytes(b"")
+
+    def fake_run_audiveris(cmd, pdf_path, out_dir_inner, timeout=None):
+        _make_mxl(_PAGE_SATB_XML, out_dir_inner / "chunk.mxl")
+
+    with (
+        patch("pipeline.audiveris._count_pdf_pages", return_value=8),
+        patch("pipeline.audiveris._extract_pdf_pages", side_effect=fake_extract_pages),
+        patch("pipeline.audiveris._run_audiveris", side_effect=fake_run_audiveris),
+    ):
+        result = _pdf_to_musicxml_chunked("audiveris", pdf, out_dir, chunk_pages=4)
+
+    # Should have extracted pages 1-4 and 5-8
+    assert extracted_ranges == [(1, 4), (5, 8)]
+    assert result.exists()
+    root = ET.parse(result).getroot()
+    # Each chunk has 4 parts (2 voice + 2 piano); 2 chunks → same structure preserved
+    parts = {p.get("id") for p in root.findall("part")}
+    assert "Pv1" in parts and "Pv2" in parts
+    assert "Pp1" in parts and "Pp2" in parts
 
 
 def test_pdf_to_musicxml_chunked_raises_when_all_pages_fail(tmp_path):
@@ -354,7 +381,7 @@ def test_pdf_to_musicxml_chunked_raises_when_all_pages_fail(tmp_path):
 
     with (
         patch("pipeline.audiveris._count_pdf_pages", return_value=2),
-        patch("pipeline.audiveris._extract_pdf_page"),
+        patch("pipeline.audiveris._extract_pdf_pages"),
         patch("pipeline.audiveris._run_audiveris",
               side_effect=_subprocess.CalledProcessError(1, "audiveris", stderr="crash")),
     ):
@@ -377,15 +404,15 @@ def test_pdf_to_musicxml_chunked_budget_stops_early(tmp_path):
         pages_processed.append(chunk_dir.name)
         _make_mxl(_PAGE1_XML, chunk_dir / "page.mxl")
 
-    # _AUDIVERIS_CHUNK_TIMEOUT defaults to 120.  budget=200.
-    # monotonic call sequence: start(0), page-1-check(0→0+120<200 proceed), page-2-check(120→120+120>=200 stop).
+    # _AUDIVERIS_CHUNK_TIMEOUT defaults to 240.  budget=300.
+    # monotonic call sequence: start(0), page-1-check(0→0+240<300 proceed), page-2-check(120→120+240>=300 stop).
     with (
         patch("pipeline.audiveris._count_pdf_pages", return_value=5),
-        patch("pipeline.audiveris._extract_pdf_page", lambda src, n, dst: dst.write_bytes(b"")),
+        patch("pipeline.audiveris._extract_pdf_pages", lambda src, f, l, dst: dst.write_bytes(b"")),
         patch("pipeline.audiveris._run_audiveris", side_effect=fake_run_audiveris),
         patch.object(_time_mod, "monotonic", side_effect=[0.0, 0.0, 120.0]),
     ):
-        result = _pdf_to_musicxml_chunked("audiveris", pdf, out_dir, budget_secs=200)
+        result = _pdf_to_musicxml_chunked("audiveris", pdf, out_dir, budget_secs=300)
 
     # Only 1 page processed (budget check fires before page 2)
     assert len(pages_processed) == 1
@@ -412,14 +439,14 @@ def test_pdf_to_musicxml_falls_back_to_chunked_on_timeout(tmp_path):
 
     with (
         patch("pipeline.audiveris._find_audiveris", return_value="audiveris"),
-        patch("pipeline.audiveris._count_pdf_pages", return_value=2),
-        patch("pipeline.audiveris._extract_pdf_page", lambda src, n, dst: dst.write_bytes(b"")),
+        patch("pipeline.audiveris._count_pdf_pages", return_value=5),
+        patch("pipeline.audiveris._extract_pdf_pages", lambda src, f, l, dst: dst.write_bytes(b"")),
         patch("pipeline.audiveris._run_audiveris", side_effect=fake_run_audiveris),
     ):
         result = pdf_to_musicxml(pdf, out_dir)
 
     assert result.exists()
     root = ET.parse(result).getroot()
-    # 2 pages × 2 measures = 4 measures total
+    # 5 pages with chunk_pages=4 → 2 chunks (1-4, 5-5), each yields _PAGE1_XML (2 measures) = 4 total
     measures = root.find("part[@id='Pv1']").findall("measure")
     assert len(measures) == 4

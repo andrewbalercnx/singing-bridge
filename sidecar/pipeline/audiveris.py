@@ -95,12 +95,17 @@ def _count_pdf_pages(pdf_path: Path) -> int:
 
 def _extract_pdf_page(pdf_path: Path, page_num: int, out_path: Path) -> None:
     """Extract a single 1-based page from a PDF using ghostscript."""
+    _extract_pdf_pages(pdf_path, page_num, page_num, out_path)
+
+
+def _extract_pdf_pages(pdf_path: Path, first_page: int, last_page: int, out_path: Path) -> None:
+    """Extract a range of pages (1-based, inclusive) from a PDF using ghostscript."""
     gs = shutil.which("gs") or shutil.which("ghostscript")
     if gs is None:
         raise RuntimeError("ghostscript not found; cannot split PDF pages")
     subprocess.run(
         [gs, "-dNOPAUSE", "-dBATCH", "-sDEVICE=pdfwrite",
-         f"-dFirstPage={page_num}", f"-dLastPage={page_num}",
+         f"-dFirstPage={first_page}", f"-dLastPage={last_page}",
          f"-sOutputFile={out_path}", str(pdf_path)],
         check=True, capture_output=True, text=True,
     )
@@ -161,7 +166,11 @@ def _downsample_pdf(pdf_path: Path, out_dir: Path) -> Path:
 
 
 _AUDIVERIS_TIMEOUT = int(os.environ.get("AUDIVERIS_TIMEOUT_SECS", "900"))
-_AUDIVERIS_CHUNK_TIMEOUT = int(os.environ.get("AUDIVERIS_CHUNK_TIMEOUT_SECS", "120"))
+# Per-chunk subprocess timeout.  With 4-page chunks a single page gets ~60 s on average.
+_AUDIVERIS_CHUNK_TIMEOUT = int(os.environ.get("AUDIVERIS_CHUNK_TIMEOUT_SECS", "240"))
+# Number of consecutive PDF pages per chunk.  Multi-page chunks give Audiveris enough
+# system-context to recognise all staves; single-page processing only finds the top staff.
+_AUDIVERIS_CHUNK_PAGES = int(os.environ.get("AUDIVERIS_CHUNK_PAGES", "4"))
 # Budget for the entire chunked pass (seconds); avoids blowing past gunicorn's worker
 # timeout when a file has many pages.  Set to 0 to disable the budget.
 _AUDIVERIS_CHUNKED_TOTAL_SECS = int(os.environ.get("AUDIVERIS_CHUNKED_TOTAL_SECS", "3000"))
@@ -467,11 +476,16 @@ def _pdf_to_musicxml_chunked(
     pdf_path: Path,
     out_dir: Path,
     budget_secs: int | None = None,
+    chunk_pages: int = 1,
 ) -> Path:
-    """Per-page Audiveris fallback: split PDF, OMR each page, merge MusicXML.
+    """Split PDF into chunks, OMR each chunk, merge MusicXML.
 
-    budget_secs — if set, stop starting new pages once elapsed + _AUDIVERIS_CHUNK_TIMEOUT
-    would exceed the budget.  Pages already in-flight are not interrupted.
+    chunk_pages — how many consecutive PDF pages per Audiveris run.  Multi-page
+    chunks (default 1 for backward compat, but 4+ recommended via _AUDIVERIS_CHUNK_PAGES)
+    give Audiveris enough system-context to recognise all staves on dense scores.
+
+    budget_secs — if set, stop starting new chunks once elapsed + _AUDIVERIS_CHUNK_TIMEOUT
+    would exceed the budget.
     """
     import time
 
@@ -479,23 +493,28 @@ def _pdf_to_musicxml_chunked(
     n_pages = _count_pdf_pages(pdf_path)
     xml_paths: list[Path] = []
 
-    for page_num in range(1, n_pages + 1):
+    first_page = 1
+    while first_page <= n_pages:
         if budget_secs:
             elapsed = time.monotonic() - start
             if elapsed + _AUDIVERIS_CHUNK_TIMEOUT >= budget_secs:
                 break
-        chunk_dir = out_dir / f"chunk_{page_num:03d}"
+
+        last_page = min(first_page + chunk_pages - 1, n_pages)
+        chunk_dir = out_dir / f"chunk_{first_page:03d}"
         chunk_dir.mkdir(parents=True, exist_ok=True)
-        page_pdf = chunk_dir / "page.pdf"
+        chunk_pdf = chunk_dir / "chunk.pdf"
 
         try:
-            _extract_pdf_page(pdf_path, page_num, page_pdf)
+            _extract_pdf_pages(pdf_path, first_page, last_page, chunk_pdf)
         except Exception:
+            first_page += chunk_pages
             continue
 
         try:
-            _run_audiveris(cmd, page_pdf, chunk_dir, timeout=_AUDIVERIS_CHUNK_TIMEOUT)
+            _run_audiveris(cmd, chunk_pdf, chunk_dir, timeout=_AUDIVERIS_CHUNK_TIMEOUT)
         except (subprocess.CalledProcessError, RuntimeError):
+            first_page += chunk_pages
             continue
 
         mxl_files = sorted(chunk_dir.rglob("*.mxl"))
@@ -518,6 +537,8 @@ def _pdf_to_musicxml_chunked(
             if xml_files:
                 xml_paths.append(xml_files[0])
 
+        first_page += chunk_pages
+
     if not xml_paths:
         raise RuntimeError("Audiveris page-by-page fallback produced no MusicXML output")
 
@@ -539,7 +560,8 @@ def extract_bar_coords_for_output(out_dir: Path) -> list[dict]:
         bar_seq = 0
         for chunk_dir in chunk_dirs:
             try:
-                page_num = int(chunk_dir.name.split("_")[1])
+                # chunk dir name encodes the first (1-based) PDF page of the chunk
+                chunk_start_page = int(chunk_dir.name.split("_")[1])
             except (IndexError, ValueError):
                 continue
             omr_files = sorted(chunk_dir.rglob("*.omr"))
@@ -551,8 +573,11 @@ def extract_bar_coords_for_output(out_dir: Path) -> list[dict]:
                 continue
             for c in coords:
                 bar_seq += 1
+                # c["page"] is the internal 1-based sheet number within this chunk.
+                # Map it to the absolute PDF page: sheet 1 → chunk_start_page, etc.
+                abs_page = c["page"] - 1 + chunk_start_page
                 results.append({
-                    "page": page_num,
+                    "page": abs_page,
                     "bar_seq": bar_seq,
                     "x_frac": c["x_frac"],
                     "y_frac": c["y_frac"],
@@ -613,10 +638,14 @@ def pdf_to_musicxml(pdf_path: Path, out_dir: Path) -> Path:
             raise
     except RuntimeError as exc:
         if "timed out" in str(exc).lower():
-            # Whole-file attempt timed out; retry page-by-page with a time budget
-            # so the gunicorn worker timeout is not exceeded.
+            # Whole-file timed out; retry in multi-page chunks so Audiveris has
+            # enough system-context to recognise all staves on dense scores.
             budget = _AUDIVERIS_CHUNKED_TOTAL_SECS if _AUDIVERIS_CHUNKED_TOTAL_SECS > 0 else None
-            return _pdf_to_musicxml_chunked(cmd, pdf_path, out_dir, budget_secs=budget)
+            return _pdf_to_musicxml_chunked(
+                cmd, pdf_path, out_dir,
+                budget_secs=budget,
+                chunk_pages=_AUDIVERIS_CHUNK_PAGES,
+            )
         raise
 
     mxl_files = sorted(out_dir.rglob("*.mxl"))

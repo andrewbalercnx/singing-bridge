@@ -28,7 +28,7 @@ Invariants & gotchas:
   - Chunked output lands in chunk_NNN/ subdirs. extract_bar_coords_for_output
     detects this layout and overrides page numbers to match the original PDF.
 
-Last updated: Sprint 37 (2026-05-23) -- chunked fallback on timeout; Popen drain fix; budget_secs guard
+Last updated: Sprint 37 (2026-05-23) -- variable part-count merge; voice/piano classification; clef ordering
 """
 from __future__ import annotations
 
@@ -288,56 +288,177 @@ def extract_measure_coords(omr_path: Path) -> list[dict]:
     return results
 
 
+# Keywords that identify keyboard/accompaniment parts as distinct from vocal parts.
+_PIANO_KEYWORDS = frozenset(
+    ["piano", "keyboard", "harpsichord", "organ", "pianoforte", "accomp", "klavier"]
+)
+
+
+def _part_category(score_part_el: ET.Element) -> str:
+    """Return 'piano' for keyboard/accompaniment parts, 'voice' for everything else."""
+    name_el = score_part_el.find("part-name")
+    name = (name_el.text or "").lower() if name_el is not None else ""
+    return "piano" if any(kw in name for kw in _PIANO_KEYWORDS) else "voice"
+
+
+def _clef_rank(part_el: ET.Element) -> int:
+    """Pitch ordering heuristic from the first clef found: G=0 (high), C=1, F=2 (low)."""
+    for measure in part_el.findall("measure"):
+        for attrs_el in measure.findall("attributes"):
+            clef_el = attrs_el.find("clef")
+            if clef_el is not None:
+                sign_el = clef_el.find("sign")
+                sign = (sign_el.text or "").upper() if sign_el is not None else ""
+                return {"G": 0, "C": 1, "F": 2}.get(sign, 1)
+    return 1
+
+
+def _make_rest_measure(number: int) -> ET.Element:
+    """Whole-bar rest measure — used when a part is absent from a page."""
+    m = ET.Element("measure")
+    m.set("number", str(number))
+    note = ET.SubElement(m, "note")
+    rest = ET.SubElement(note, "rest")
+    rest.set("measure", "yes")
+    dur = ET.SubElement(note, "duration")
+    dur.text = "4"
+    return m
+
+
 def _merge_musicxml_pages(xml_paths: list[Path], out_path: Path) -> Path:
     """Merge per-page MusicXML files into one score-partwise document.
 
-    Renumbers measures sequentially across pages and appends each page's
-    measures to the matching part in the first (base) document.
+    Handles pages with varying part counts:
+    - Classifies each part as 'voice' or 'piano' by name.
+    - Within each category, orders parts high→low by clef (G < C < F).
+    - Takes the maximum voice count and maximum piano count across all pages.
+    - Pages with fewer parts than the maximum have their missing slots filled
+      with whole-bar rest measures so every output part has the same measure count.
+    - Output parts use canonical IDs: Pv1, Pv2, … (voices) then Pp1, Pp2, … (piano).
     """
     if len(xml_paths) == 1:
         shutil.copy(xml_paths[0], out_path)
         return out_path
 
-    trees = []
+    # --- Parse and classify parts per page ---
+    # page_data: list of (voice_slots, piano_slots)
+    # each slot is (score_part_el | None, part_el)
+    page_data: list[tuple[list, list]] = []
+    first_root: ET.Element | None = None
+
     for p in xml_paths:
         try:
-            trees.append(ET.parse(p))
+            root = ET.parse(p).getroot()
         except ET.ParseError:
             continue
-    if not trees:
+        if first_root is None:
+            first_root = root
+
+        part_list_el = root.find("part-list")
+        id_to_sp: dict[str, ET.Element] = {}
+        if part_list_el is not None:
+            for sp in part_list_el.findall("score-part"):
+                id_to_sp[sp.get("id", "")] = sp
+
+        voice_slots: list[tuple] = []
+        piano_slots: list[tuple] = []
+        for part_el in root.findall("part"):
+            sp = id_to_sp.get(part_el.get("id", ""))
+            if sp is not None and _part_category(sp) == "piano":
+                piano_slots.append((sp, part_el))
+            else:
+                voice_slots.append((sp, part_el))
+
+        voice_slots.sort(key=lambda x: _clef_rank(x[1]))
+        piano_slots.sort(key=lambda x: _clef_rank(x[1]))
+        page_data.append((voice_slots, piano_slots))
+
+    if not page_data or first_root is None:
         raise RuntimeError("No valid MusicXML pages to merge")
 
-    base_root = trees[0].getroot()
+    max_v = max(len(p[0]) for p in page_data)
+    max_p = max(len(p[1]) for p in page_data)
+
+    # --- Build output XML ---
+    out_root = ET.Element("score-partwise")
+    out_root.set("version", first_root.get("version") or "4.0")
+
+    # Copy non-structural top-level elements (work, identification, defaults…) from first page.
+    for child in first_root:
+        if child.tag not in ("part-list", "part"):
+            out_root.append(ET.fromstring(ET.tostring(child)))
+
+    # Build canonical part-list: voice parts Pv1…PvN, then piano parts Pp1…PpN.
+    # For the score-part metadata use the first page that has each slot.
+    out_part_list = ET.SubElement(out_root, "part-list")
+
+    def _find_slot_sp(slot_index: int, category: str) -> ET.Element:
+        """Return the score-part template for the i-th voice or piano slot."""
+        for vslots, pslots in page_data:
+            slots = vslots if category == "voice" else pslots
+            if len(slots) > slot_index and slots[slot_index][0] is not None:
+                return slots[slot_index][0]
+        sp = ET.Element("score-part")
+        label = "Voice" if category == "voice" else "Piano"
+        name_el = ET.SubElement(sp, "part-name")
+        name_el.text = f"{label} {slot_index + 1}"
+        return sp
+
+    for i in range(max_v):
+        cid = f"Pv{i + 1}"
+        sp_out = ET.fromstring(ET.tostring(_find_slot_sp(i, "voice")))
+        sp_out.set("id", cid)
+        out_part_list.append(sp_out)
+
+    for i in range(max_p):
+        cid = f"Pp{i + 1}"
+        sp_out = ET.fromstring(ET.tostring(_find_slot_sp(i, "piano")))
+        sp_out.set("id", cid)
+        out_part_list.append(sp_out)
+
+    # Create output part container elements.
+    voice_out_parts = []
+    piano_out_parts = []
+    for i in range(max_v):
+        pe = ET.SubElement(out_root, "part")
+        pe.set("id", f"Pv{i + 1}")
+        voice_out_parts.append(pe)
+    for i in range(max_p):
+        pe = ET.SubElement(out_root, "part")
+        pe.set("id", f"Pp{i + 1}")
+        piano_out_parts.append(pe)
+
+    # --- Append measures page by page ---
     next_num = 1
+    for page_voices, page_piano in page_data:
+        _vs = page_voices[0][1] if page_voices else None
+        _ps = page_piano[0][1] if page_piano else None
+        first_src = _vs if _vs is not None else _ps
+        page_measure_count = len(first_src.findall("measure")) if first_src is not None else 1
 
-    # Renumber measures in the base page
-    for part_el in base_root.findall("part"):
-        for i, measure in enumerate(part_el.findall("measure")):
-            measure.set("number", str(next_num + i))
-    first_parts = base_root.findall("part")
-    if first_parts:
-        next_num += len(first_parts[0].findall("measure"))
+        for i, out_part in enumerate(voice_out_parts):
+            if i < len(page_voices):
+                for j, m in enumerate(page_voices[i][1].findall("measure")):
+                    mc = ET.fromstring(ET.tostring(m))
+                    mc.set("number", str(next_num + j))
+                    out_part.append(mc)
+            else:
+                for j in range(page_measure_count):
+                    out_part.append(_make_rest_measure(next_num + j))
 
-    for tree in trees[1:]:
-        root = tree.getroot()
-        page_parts = root.findall("part")
-        if not page_parts:
-            continue
-        page_measure_count = len(page_parts[0].findall("measure"))
-        for part_el in page_parts:
-            part_id = part_el.get("id")
-            base_part = next(
-                (p for p in base_root.findall("part") if p.get("id") == part_id),
-                None,
-            )
-            if base_part is None:
-                continue
-            for i, measure in enumerate(part_el.findall("measure")):
-                measure.set("number", str(next_num + i))
-                base_part.append(measure)
+        for i, out_part in enumerate(piano_out_parts):
+            if i < len(page_piano):
+                for j, m in enumerate(page_piano[i][1].findall("measure")):
+                    mc = ET.fromstring(ET.tostring(m))
+                    mc.set("number", str(next_num + j))
+                    out_part.append(mc)
+            else:
+                for j in range(page_measure_count):
+                    out_part.append(_make_rest_measure(next_num + j))
+
         next_num += page_measure_count
 
-    trees[0].write(str(out_path), xml_declaration=True, encoding="UTF-8")
+    ET.ElementTree(out_root).write(str(out_path), xml_declaration=True, encoding="UTF-8")
     return out_path
 
 

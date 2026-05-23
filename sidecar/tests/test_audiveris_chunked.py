@@ -1,6 +1,6 @@
 """File: sidecar/tests/test_audiveris_chunked.py
 Purpose: Unit tests for per-page chunked OMR fallback functions.
-Last updated: Sprint 37 (2026-05-23) -- add timeout→chunked fallback and budget_secs tests
+Last updated: Sprint 37 (2026-05-23) -- variable part-count merge; voice/piano classification
 """
 import sys
 import textwrap
@@ -52,7 +52,7 @@ _PAGE1_XML = textwrap.dedent("""\
         <score-part id="P1"><part-name>Voice</part-name></score-part>
       </part-list>
       <part id="P1">
-        <measure number="1"><note/></measure>
+        <measure number="1"><attributes><clef><sign>G</sign></clef></attributes><note/></measure>
         <measure number="2"><note/></measure>
       </part>
     </score-partwise>
@@ -65,7 +65,46 @@ _PAGE2_XML = textwrap.dedent("""\
         <score-part id="P1"><part-name>Voice</part-name></score-part>
       </part-list>
       <part id="P1">
-        <measure number="1"><note/></measure>
+        <measure number="1"><attributes><clef><sign>G</sign></clef></attributes><note/></measure>
+        <measure number="2"><note/></measure>
+      </part>
+    </score-partwise>
+""")
+
+# A page with two voice parts (soprano G-clef + alto C-clef) and two piano parts
+_PAGE_SATB_XML = textwrap.dedent("""\
+    <?xml version="1.0" encoding="UTF-8"?>
+    <score-partwise version="4.0">
+      <part-list>
+        <score-part id="P1"><part-name>Soprano</part-name></score-part>
+        <score-part id="P2"><part-name>Alto</part-name></score-part>
+        <score-part id="P3"><part-name>Piano Right</part-name></score-part>
+        <score-part id="P4"><part-name>Piano Left</part-name></score-part>
+      </part-list>
+      <part id="P1">
+        <measure number="1"><attributes><clef><sign>G</sign></clef></attributes><note/></measure>
+      </part>
+      <part id="P2">
+        <measure number="1"><attributes><clef><sign>C</sign></clef></attributes><note/></measure>
+      </part>
+      <part id="P3">
+        <measure number="1"><attributes><clef><sign>G</sign></clef></attributes><note/></measure>
+      </part>
+      <part id="P4">
+        <measure number="1"><attributes><clef><sign>F</sign></clef></attributes><note/></measure>
+      </part>
+    </score-partwise>
+""")
+
+# A page with only one voice part and no piano
+_PAGE_SOLO_XML = textwrap.dedent("""\
+    <?xml version="1.0" encoding="UTF-8"?>
+    <score-partwise version="4.0">
+      <part-list>
+        <score-part id="P1"><part-name>Soprano</part-name></score-part>
+      </part-list>
+      <part id="P1">
+        <measure number="1"><attributes><clef><sign>G</sign></clef></attributes><note/></measure>
         <measure number="2"><note/></measure>
       </part>
     </score-partwise>
@@ -82,7 +121,8 @@ def test_merge_musicxml_pages_renumbers_sequentially(tmp_path):
     result = _merge_musicxml_pages([p1, p2], out)
 
     root = ET.parse(result).getroot()
-    measures = root.find("part[@id='P1']").findall("measure")
+    # Both pages have one voice part → canonical ID is Pv1
+    measures = root.find("part[@id='Pv1']").findall("measure")
     assert len(measures) == 4
     numbers = [m.get("number") for m in measures]
     assert numbers == ["1", "2", "3", "4"]
@@ -95,6 +135,7 @@ def test_merge_musicxml_pages_single_file_copies(tmp_path):
 
     result = _merge_musicxml_pages([p1], out)
 
+    # Single-file path just copies, preserving original IDs
     assert result == out
     root = ET.parse(result).getroot()
     measures = root.find("part[@id='P1']").findall("measure")
@@ -111,8 +152,91 @@ def test_merge_musicxml_pages_skips_unparseable(tmp_path):
     result = _merge_musicxml_pages([p1, bad], out)
 
     root = ET.parse(result).getroot()
-    measures = root.find("part[@id='P1']").findall("measure")
+    # Only the parseable page contributes — but since it's effectively one page,
+    # it went through the multi-page path: canonical ID Pv1
+    measures = root.find("part[@id='Pv1']").findall("measure")
     assert len(measures) == 2
+
+
+def test_merge_musicxml_pages_variable_voice_count_fills_rests(tmp_path):
+    """Page with 2 voices merges with page that has only 1: second voice gets rest measures."""
+    satb = tmp_path / "satb.musicxml"
+    solo = tmp_path / "solo.musicxml"
+    satb.write_text(_PAGE_SATB_XML)  # 1 measure per part
+    solo.write_text(_PAGE_SOLO_XML)  # 2 measures, 1 voice, no piano
+    out = tmp_path / "merged.musicxml"
+
+    result = _merge_musicxml_pages([satb, solo], out)
+
+    root = ET.parse(result).getroot()
+    parts = {p.get("id"): p for p in root.findall("part")}
+
+    # Should have Pv1, Pv2 (max 2 voices) and Pp1, Pp2 (max 2 piano parts)
+    assert "Pv1" in parts and "Pv2" in parts
+    assert "Pp1" in parts and "Pp2" in parts
+
+    # Pv1: 1 measure from satb + 2 from solo = 3 total
+    assert len(parts["Pv1"].findall("measure")) == 3
+    # Pv2: 1 measure from satb + 2 rest measures for solo = 3 total
+    assert len(parts["Pv2"].findall("measure")) == 3
+    # Piano parts: 1 measure from satb + 2 rest measures for solo = 3 total
+    assert len(parts["Pp1"].findall("measure")) == 3
+    assert len(parts["Pp2"].findall("measure")) == 3
+
+
+def test_merge_musicxml_pages_piano_classified_separately(tmp_path):
+    """Piano parts land in Pp* slots, not Pv* slots."""
+    satb = tmp_path / "satb.musicxml"
+    satb.write_text(_PAGE_SATB_XML)
+    solo = tmp_path / "solo.musicxml"
+    solo.write_text(_PAGE_SOLO_XML)
+    out = tmp_path / "merged.musicxml"
+
+    result = _merge_musicxml_pages([satb, solo], out)
+
+    root = ET.parse(result).getroot()
+    part_list = root.find("part-list")
+    ids = [sp.get("id") for sp in part_list.findall("score-part")]
+    # Voice slots come first, then piano slots
+    assert ids == ["Pv1", "Pv2", "Pp1", "Pp2"]
+
+    # Piano part names preserved from source
+    names = {sp.get("id"): sp.findtext("part-name") for sp in part_list.findall("score-part")}
+    assert "Piano" in names["Pp1"]
+
+
+def test_merge_musicxml_pages_clef_orders_voices_high_to_low(tmp_path):
+    """Voice parts are ordered so G-clef (treble) comes before F-clef (bass)."""
+    # Page where bass clef part appears before treble clef in the XML
+    reversed_xml = textwrap.dedent("""\
+        <?xml version="1.0" encoding="UTF-8"?>
+        <score-partwise version="4.0">
+          <part-list>
+            <score-part id="P1"><part-name>Bass Voice</part-name></score-part>
+            <score-part id="P2"><part-name>Soprano Voice</part-name></score-part>
+          </part-list>
+          <part id="P1">
+            <measure number="1"><attributes><clef><sign>F</sign></clef></attributes><note/></measure>
+          </part>
+          <part id="P2">
+            <measure number="1"><attributes><clef><sign>G</sign></clef></attributes><note/></measure>
+          </part>
+        </score-partwise>
+    """)
+    p1 = tmp_path / "reversed.musicxml"
+    p1.write_text(reversed_xml)
+    p2 = tmp_path / "p2.musicxml"
+    p2.write_text(reversed_xml)  # same content, two pages so merge runs
+    out = tmp_path / "merged.musicxml"
+
+    result = _merge_musicxml_pages([p1, p2], out)
+
+    root = ET.parse(result).getroot()
+    part_list = root.find("part-list")
+    names = [sp.findtext("part-name") for sp in part_list.findall("score-part")]
+    # Pv1 should be the G-clef (Soprano) part, not the F-clef (Bass) part
+    assert "Soprano" in names[0]
+    assert "Bass" in names[1]
 
 
 # ---------------------------------------------------------------------------
@@ -213,7 +337,7 @@ def test_pdf_to_musicxml_chunked_merges_successful_pages(tmp_path):
 
     assert result.exists()
     root = ET.parse(result).getroot()
-    measures = root.find("part[@id='P1']").findall("measure")
+    measures = root.find("part[@id='Pv1']").findall("measure")
     # 2 pages × 2 measures = 4 measures, numbered 1–4
     assert len(measures) == 4
     assert measures[-1].get("number") == "4"
@@ -297,5 +421,5 @@ def test_pdf_to_musicxml_falls_back_to_chunked_on_timeout(tmp_path):
     assert result.exists()
     root = ET.parse(result).getroot()
     # 2 pages × 2 measures = 4 measures total
-    measures = root.find("part[@id='P1']").findall("measure")
+    measures = root.find("part[@id='Pv1']").findall("measure")
     assert len(measures) == 4

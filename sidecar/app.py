@@ -18,7 +18,7 @@ Invariants: Every non-/healthz endpoint requires Authorization: Bearer <SIDECAR_
             verify it actually works (not just that it is on PATH). Results are
             cached in _runtime_probe_results and merged into /healthz. A binary
             that is on PATH but fails its runtime probe is reported as "degraded".
-Last updated: Sprint 37 (2026-05-23) -- add startup runtime probes to healthz; FileNotFoundError → AudiverisMissing
+Last updated: Sprint 37 (2026-05-23) -- /omr-multi endpoint for multi-PDF assets; startup runtime probes to healthz
 """
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ from pipeline import (
     AudiverisMissing,
     FluidSynthMissing,
     compute_bar_timings,
+    extract_bar_coords_for_output,
     extract_bar_coords_from_svgs,
     extract_measure_coords,
     extract_parts_midi,
@@ -327,26 +328,22 @@ def omr():
             app.logger.warning("list_parts failed: %s", e)
             parts = []
 
-        # Extract bar coords while the .omr file is still alive in the tempdir.
-        omr_files = list((tmp_path / "omr_out").rglob("*.omr"))
-        if omr_files:
-            try:
-                raw_coords = extract_measure_coords(omr_files[0])
-                bar_coords = [
-                    {
-                        "bar": c["bar_seq"],
-                        "page": c["page"] - 1,  # 0-based to match /bar_coords + the browser DOM
-                        "x_frac": c["x_frac"],
-                        "y_frac": c["y_frac"],
-                        "w_frac": c["w_frac"],
-                        "h_frac": c["h_frac"],
-                    }
-                    for c in raw_coords
-                ]
-            except Exception as e:
-                app.logger.warning("extract_measure_coords failed: %s", e)
-                bar_coords = []
-        else:
+        # Extract bar coords while the .omr files are still alive in the tempdir.
+        try:
+            raw_coords = extract_bar_coords_for_output(tmp_path / "omr_out")
+            bar_coords = [
+                {
+                    "bar": c["bar_seq"],
+                    "page": c["page"] - 1,  # 0-based to match /bar_coords + the browser DOM
+                    "x_frac": c["x_frac"],
+                    "y_frac": c["y_frac"],
+                    "w_frac": c["w_frac"],
+                    "h_frac": c["h_frac"],
+                }
+                for c in raw_coords
+            ]
+        except Exception as e:
+            app.logger.warning("extract_bar_coords_for_output failed: %s", e)
             bar_coords = []
 
     return jsonify({
@@ -354,6 +351,96 @@ def omr():
         "page_count": page_count,
         "parts": parts,
         "bar_coords": bar_coords,
+    })
+
+
+@app.route("/omr-multi", methods=["POST"])
+@require_auth
+@require_omr_slot
+def omr_multi():
+    """OMR multiple PDFs as one continuous score.
+
+    Accepts pdf_1, pdf_2, ... form fields in order.
+    Processes each PDF independently through Audiveris then merges the
+    MusicXML and bar_coords with sequential page numbering, returning
+    the same JSON shape as /omr.
+    """
+    from pipeline.audiveris import _merge_musicxml_pages
+
+    pdf_parts: list[bytes] = []
+    i = 1
+    while True:
+        f = request.files.get(f"pdf_{i}")
+        if f is None:
+            break
+        data = f.read()
+        if data:
+            pdf_parts.append(data)
+        i += 1
+
+    if not pdf_parts:
+        return error_resp("MISSING_FILE", "No PDFs provided (expected pdf_1, pdf_2, ...)", 422)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        xml_paths: list[Path] = []
+        all_bar_coords: list[dict] = []
+        total_pages = 0
+
+        for idx, pdf_bytes in enumerate(pdf_parts, start=1):
+            pdf_path = tmp_path / f"input_{idx}.pdf"
+            pdf_path.write_bytes(pdf_bytes)
+            out_dir = tmp_path / f"omr_{idx}"
+            out_dir.mkdir()
+
+            try:
+                xml_path = pdf_to_musicxml(pdf_path, out_dir)
+            except AudiverisMissing as e:
+                return error_resp("AUDIVERIS_MISSING", str(e), 503)
+            except subprocess.CalledProcessError as e:
+                detail = (e.stderr or e.output or "").strip()[-800:]
+                app.logger.error("Audiveris stderr (part %d): %s", idx, detail)
+                return error_resp("OMR_FAILED", f"Audiveris exit {e.returncode}: {detail}", 422)
+            except RuntimeError as e:
+                err_str = str(e)
+                if "timed out" in err_str.lower():
+                    return error_resp("OMR_TIMEOUT", err_str, 422)
+                return error_resp("OMR_FAILED", err_str, 422)
+
+            xml_paths.append(xml_path)
+            page_count = _count_pdf_pages(pdf_path)
+
+            raw_coords = extract_bar_coords_for_output(out_dir)
+            for c in raw_coords:
+                all_bar_coords.append({
+                    "bar": c["bar_seq"],
+                    "page": c["page"] - 1 + total_pages,  # 0-based + offset from prior PDFs
+                    "x_frac": c["x_frac"],
+                    "y_frac": c["y_frac"],
+                    "w_frac": c["w_frac"],
+                    "h_frac": c["h_frac"],
+                })
+            total_pages += page_count
+
+        merged_xml_path = tmp_path / "merged.musicxml"
+        try:
+            _merge_musicxml_pages(xml_paths, merged_xml_path)
+        except Exception as e:
+            return error_resp("OMR_FAILED", f"MusicXML merge failed: {e}", 422)
+
+        musicxml_bytes = merged_xml_path.read_bytes()
+
+        try:
+            parts = [p.to_dict() for p in list_parts(merged_xml_path)]
+        except Exception as e:
+            app.logger.warning("list_parts failed (omr-multi): %s", e)
+            parts = []
+
+    return jsonify({
+        "musicxml": base64.b64encode(musicxml_bytes).decode(),
+        "page_count": total_pages,
+        "parts": parts,
+        "bar_coords": all_bar_coords,
     })
 
 
@@ -577,14 +664,12 @@ def bar_coords():
             app.logger.error("OMR runtime error (bar-coords): %s", e)
             return error_resp("OMR_FAILED", str(e), 422)
 
-        omr_files = list((tmp_path / "omr_out").rglob("*.omr"))
-        if not omr_files:
-            return error_resp("OMR_FAILED", "Audiveris produced no .omr file", 422)
-
         try:
-            raw_coords = extract_measure_coords(omr_files[0])
+            raw_coords = extract_bar_coords_for_output(tmp_path / "omr_out")
         except Exception as e:
             return error_resp("OMR_FAILED", f"Could not extract coords: {e}", 422)
+        if not raw_coords:
+            return error_resp("OMR_FAILED", "Audiveris produced no bar coords", 422)
 
     coords = [
         {

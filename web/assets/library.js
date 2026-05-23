@@ -782,7 +782,7 @@
   // ---------------------------------------------------------------------------
 
   function startUpload(opts) {
-    var file = opts.file;
+    var files = opts.files;  // Array-like; may be single or multiple PDFs
     var title = (opts.title || '').trim();
     var progressEl = opts.progressEl;
     var errorEl = opts.errorEl;
@@ -795,7 +795,7 @@
     var bannerEl = opts.bannerEl;
 
     errorEl.hidden = true;
-    if (!file) {
+    if (!files || files.length === 0) {
       errorEl.hidden = false;
       errorEl.textContent = 'Please select a file';
       return;
@@ -812,14 +812,40 @@
       return;
     }
 
+    // Multi-PDF: all files must be PDFs.
+    if (files.length > 1) {
+      for (var i = 0; i < files.length; i++) {
+        if (!files[i].name.toLowerCase().endsWith('.pdf') && files[i].type !== 'application/pdf') {
+          errorEl.hidden = false;
+          errorEl.textContent = 'When uploading multiple files, all must be PDFs';
+          return;
+        }
+      }
+    }
+
     progressEl.hidden = false;
     uploadBtn.disabled = true;
 
-    fetch(base, {
-      method: 'POST',
-      headers: { 'X-Title': title, 'Content-Type': file.type || 'application/octet-stream' },
-      body: file,
-    })
+    var fetchPromise;
+    if (files.length > 1) {
+      // Multi-PDF: use multipart form upload.
+      var fd = new FormData();
+      fd.append('title', title);
+      for (var j = 0; j < files.length; j++) {
+        fd.append('pdf_' + (j + 1), files[j]);
+      }
+      fetchPromise = fetch(base + '/multi', { method: 'POST', body: fd });
+    } else {
+      // Single file: use existing raw body upload.
+      var file = files[0];
+      fetchPromise = fetch(base, {
+        method: 'POST',
+        headers: { 'X-Title': title, 'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
+      });
+    }
+
+    fetchPromise
       .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, status: r.status, data: d }; }); })
       .then(function (res) {
         progressEl.hidden = true;
@@ -854,10 +880,16 @@
     var titleInput = document.getElementById('title-input');
     var progressEl = document.getElementById('upload-progress');
     var errorEl = document.getElementById('upload-error');
+    var multiHint = document.getElementById('multi-pdf-hint');
     var listEl = document.getElementById('asset-list');
     var emptyEl = document.getElementById('assets-empty');
     var assetsErrorEl = document.getElementById('assets-error');
-    var pendingFile = null;
+    var pendingFiles = null;  // FileList or array
+
+    function setPendingFiles(fileList) {
+      pendingFiles = fileList && fileList.length ? fileList : null;
+      if (multiHint) multiHint.hidden = !pendingFiles || pendingFiles.length <= 1;
+    }
 
     dropZone.addEventListener('dragover', function (e) {
       e.preventDefault();
@@ -873,14 +905,14 @@
     dropZone.addEventListener('drop', function (e) {
       e.preventDefault();
       dropZone.classList.remove('drop-zone--active');
-      if (e.dataTransfer.files[0]) pendingFile = e.dataTransfer.files[0];
+      if (e.dataTransfer.files.length) setPendingFiles(e.dataTransfer.files);
     });
     fileInput.addEventListener('change', function () {
-      if (fileInput.files[0]) pendingFile = fileInput.files[0];
+      if (fileInput.files.length) setPendingFiles(fileInput.files);
     });
     uploadBtn.addEventListener('click', function () {
       startUpload({
-        file: pendingFile,
+        files: pendingFiles,
         title: titleInput.value,
         uploadBtn: uploadBtn,
         progressEl: progressEl,
@@ -892,7 +924,7 @@
         assetsErrorEl: assetsErrorEl,
         bannerEl: bannerEl,
         clearTitle: function () { titleInput.value = ''; },
-        clearFile: function () { pendingFile = null; fileInput.value = ''; },
+        clearFile: function () { setPendingFiles(null); fileInput.value = ''; },
       });
     });
   }

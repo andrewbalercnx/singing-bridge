@@ -142,7 +142,7 @@ test('upload_sets_x_title_header', async function () {
   var loadCalled = false;
   await new Promise(function(resolve) {
     lib.startUpload({
-      file: file, title: 'Test Title', uploadBtn: uploadBtn,
+      files: [file], title: 'Test Title', uploadBtn: uploadBtn,
       progressEl: progressEl, errorEl: errorEl,
       BASE: '/teach/r/library/assets',
       loadAssets: function() { loadCalled = true; resolve(); },
@@ -166,7 +166,7 @@ test('upload_sends_raw_file_body', async function () {
   var bannerEl = makeBannerEl();
   await new Promise(function(resolve) {
     lib.startUpload({
-      file: file, title: 'T', uploadBtn: uploadBtn,
+      files: [file], title: 'T', uploadBtn: uploadBtn,
       progressEl: progressEl, errorEl: errorEl,
       BASE: '/base',
       loadAssets: function() { resolve(); },
@@ -188,7 +188,7 @@ test('upload_shows_progress_during_fetch', async function () {
   var uploadBtn = makeEl();
   await new Promise(function(resolve) {
     lib.startUpload({
-      file: { type: '' }, title: 'T', uploadBtn: uploadBtn,
+      files: [{ type: '' }], title: 'T', uploadBtn: uploadBtn,
       progressEl: progressEl, errorEl: errorEl,
       BASE: '/base',
       loadAssets: function() { resolve(); },
@@ -206,7 +206,7 @@ test('upload_hides_progress_after_success', async function () {
   var uploadBtn = makeEl();
   await new Promise(function(resolve) {
     lib.startUpload({
-      file: { type: '' }, title: 'T', uploadBtn: uploadBtn,
+      files: [{ type: '' }], title: 'T', uploadBtn: uploadBtn,
       progressEl: progressEl, errorEl: errorEl,
       BASE: '/base',
       loadAssets: function() { resolve(); },
@@ -225,7 +225,7 @@ test('upload_clears_title_on_success', async function () {
   var titleCleared = false;
   await new Promise(function(resolve) {
     lib.startUpload({
-      file: { type: '' }, title: 'T', uploadBtn: uploadBtn,
+      files: [{ type: '' }], title: 'T', uploadBtn: uploadBtn,
       progressEl: progressEl, errorEl: errorEl,
       BASE: '/base',
       loadAssets: function() { resolve(); },
@@ -245,7 +245,7 @@ test('upload_reloads_asset_list_on_success', async function () {
   var loadCalled = 0;
   await new Promise(function(resolve) {
     lib.startUpload({
-      file: { type: '' }, title: 'T', uploadBtn: uploadBtn,
+      files: [{ type: '' }], title: 'T', uploadBtn: uploadBtn,
       progressEl: progressEl, errorEl: errorEl,
       BASE: '/base',
       loadAssets: function() { loadCalled++; resolve(); },
@@ -263,7 +263,7 @@ test('upload_shows_error_message_on_422', async function () {
   var uploadBtn = makeEl();
   await new Promise(function(resolve) {
     lib.startUpload({
-      file: { type: '' }, title: 'T', uploadBtn: uploadBtn,
+      files: [{ type: '' }], title: 'T', uploadBtn: uploadBtn,
       progressEl: progressEl, errorEl: errorEl,
       BASE: '/base',
       loadAssets: function() {},
@@ -285,7 +285,7 @@ test('upload_does_not_show_banner_on_503', async function () {
   var bannerEl = makeBannerEl();
   await new Promise(function(resolve) {
     lib.startUpload({
-      file: { type: '' }, title: 'T', uploadBtn: uploadBtn,
+      files: [{ type: '' }], title: 'T', uploadBtn: uploadBtn,
       progressEl: progressEl, errorEl: errorEl,
       BASE: '/base',
       loadAssets: function() {},
@@ -309,7 +309,7 @@ test('upload_accepts_255_byte_title', async function () {
   var uploadBtn = makeEl();
   await new Promise(function(resolve) {
     lib.startUpload({
-      file: { type: '' }, title: title255, uploadBtn: uploadBtn,
+      files: [{ type: '' }], title: title255, uploadBtn: uploadBtn,
       progressEl: progressEl, errorEl: errorEl,
       BASE: '/base',
       loadAssets: function() { resolve(); },
@@ -328,7 +328,7 @@ test('upload_rejects_256_byte_title', async function () {
   var errorEl = makeEl(); errorEl.hidden = true;
   var uploadBtn = makeEl();
   lib.startUpload({
-    file: { type: '' }, title: title256, uploadBtn: uploadBtn,
+    files: [{ type: '' }], title: title256, uploadBtn: uploadBtn,
     progressEl: progressEl, errorEl: errorEl,
     BASE: '/base',
     loadAssets: function() {},
@@ -348,7 +348,7 @@ test('upload_rejects_multibyte_overflow', async function () {
   var errorEl = makeEl(); errorEl.hidden = true;
   var uploadBtn = makeEl();
   lib.startUpload({
-    file: { type: '' }, title: title, uploadBtn: uploadBtn,
+    files: [{ type: '' }], title: title, uploadBtn: uploadBtn,
     progressEl: progressEl, errorEl: errorEl,
     BASE: '/base',
     loadAssets: function() {},
@@ -384,7 +384,7 @@ test('upload_rejects_whitespace_only_title', async function () {
   var errorEl = makeEl(); errorEl.hidden = true;
   var uploadBtn = makeEl();
   lib.startUpload({
-    file: { type: '' }, title: '   ', uploadBtn: uploadBtn,
+    files: [{ type: '' }], title: '   ', uploadBtn: uploadBtn,
     progressEl: progressEl, errorEl: errorEl,
     BASE: '/base',
     loadAssets: function() {},
@@ -2127,7 +2127,7 @@ test('startUpload_no_onSuccess_completes_without_error', async function () {
   var loadCalled = false;
   await new Promise(function (resolve) {
     lib.startUpload({
-      file: { type: 'audio/midi' },
+      files: [{ type: 'audio/midi' }],
       title: 'T',
       uploadBtn: uploadBtn,
       progressEl: progressEl,

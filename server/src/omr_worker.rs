@@ -9,7 +9,7 @@
 //             reap_stuck caps at 10 rows per call; uses FOR UPDATE SKIP LOCKED on subquery.
 //             Timeout uses millisecond intervals: $1::bigint * INTERVAL '1 millisecond'.
 //             run_omr_worker loops forever; errors are logged and retried, never panic.
-// Last updated: Sprint 33 (2026-05-22) -- tracing::warn on all failure paths; reaper re-queues stuck jobs
+// Last updated: Sprint 37 (2026-05-23) -- omr_multi path for extra_pdf_blob_keys
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -102,38 +102,63 @@ async fn run_omr_for(state: &AppState, asset_id: i64) -> Outcome {
 }
 
 async fn run_omr_inner(state: &AppState, asset_id: i64) -> Result<Outcome> {
-    // Fetch PDF blob key (scoped to asset; teacher check not needed here — claim already validated ownership).
-    let row: Option<(Option<String>,)> = sqlx::query_as(
-        "SELECT pdf_blob_key FROM accompaniments WHERE id = $1 AND deleted_at IS NULL",
+    // Fetch PDF blob key(s); teacher check not needed — claim validated ownership.
+    let row: Option<(Option<String>, Vec<String>)> = sqlx::query_as(
+        "SELECT pdf_blob_key, extra_pdf_blob_keys FROM accompaniments WHERE id = $1 AND deleted_at IS NULL",
     )
     .bind(asset_id)
     .fetch_optional(&state.db)
     .await?;
 
-    let pdf_key = match row {
+    let (pdf_key, extra_keys) = match row {
         None => return Err(AppError::NotFound),
-        Some((None,)) => return Err(AppError::BadRequest("asset has no PDF".into())),
-        Some((Some(k),)) => k,
+        Some((None, _)) => return Err(AppError::BadRequest("asset has no PDF".into())),
+        Some((Some(k), extras)) => (k, extras),
     };
 
-    tracing::info!(asset_id, pdf_key, "omr_worker: fetching pdf");
+    tracing::info!(asset_id, pdf_key, extra_parts = extra_keys.len(), "omr_worker: fetching pdf(s)");
     let pdf: Bytes = state.blob.get_bytes(&pdf_key).await
         .map_err(|_| AppError::Internal("pdf blob read".into()))?;
 
-    tracing::info!(asset_id, pdf_bytes = pdf.len(), "omr_worker: calling sidecar omr");
-    let omr = match state.sidecar.omr(pdf).await {
-        Ok(r) => r,
-        Err(AppError::SidecarBadInput(msg)) if msg.contains("OMR_BUSY") => {
-            tracing::info!(asset_id, "omr_worker: sidecar busy; job will retry");
-            return Ok(Outcome::Failed { error: "sidecar busy — please retry".into() });
+    let omr = if extra_keys.is_empty() {
+        tracing::info!(asset_id, pdf_bytes = pdf.len(), "omr_worker: calling sidecar omr");
+        match state.sidecar.omr(pdf).await {
+            Ok(r) => r,
+            Err(AppError::SidecarBadInput(msg)) if msg.contains("OMR_BUSY") => {
+                tracing::info!(asset_id, "omr_worker: sidecar busy; job will retry");
+                return Ok(Outcome::Failed { error: "sidecar busy — please retry".into() });
+            }
+            Err(AppError::SidecarUnavailable) => {
+                tracing::warn!(asset_id, "omr_worker: sidecar unavailable");
+                return Ok(Outcome::Failed { error: "audiveris unavailable".into() });
+            }
+            Err(e) => {
+                tracing::warn!(asset_id, error = %e, "omr_worker: sidecar returned error");
+                return Ok(Outcome::Failed { error: e.to_string() });
+            }
         }
-        Err(AppError::SidecarUnavailable) => {
-            tracing::warn!(asset_id, "omr_worker: sidecar unavailable");
-            return Ok(Outcome::Failed { error: "audiveris unavailable".into() });
+    } else {
+        let mut pdfs = vec![pdf];
+        for key in &extra_keys {
+            let extra = state.blob.get_bytes(key).await
+                .map_err(|_| AppError::Internal("extra pdf blob read".into()))?;
+            pdfs.push(extra);
         }
-        Err(e) => {
-            tracing::warn!(asset_id, error = %e, "omr_worker: sidecar returned error");
-            return Ok(Outcome::Failed { error: e.to_string() });
+        tracing::info!(asset_id, parts = pdfs.len(), "omr_worker: calling sidecar omr-multi");
+        match state.sidecar.omr_multi(pdfs).await {
+            Ok(r) => r,
+            Err(AppError::SidecarBadInput(msg)) if msg.contains("OMR_BUSY") => {
+                tracing::info!(asset_id, "omr_worker: sidecar busy; job will retry");
+                return Ok(Outcome::Failed { error: "sidecar busy — please retry".into() });
+            }
+            Err(AppError::SidecarUnavailable) => {
+                tracing::warn!(asset_id, "omr_worker: sidecar unavailable");
+                return Ok(Outcome::Failed { error: "audiveris unavailable".into() });
+            }
+            Err(e) => {
+                tracing::warn!(asset_id, error = %e, "omr_worker: sidecar returned error");
+                return Ok(Outcome::Failed { error: e.to_string() });
+            }
         }
     };
 

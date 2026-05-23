@@ -7,13 +7,17 @@ Role:
   Thin subprocess wrapper. Audiveris is a Java OMR engine that accepts
   PDFs natively and emits one .mxl (compressed MusicXML) per score.
   The spike uses it as a black box: pdf in, .musicxml out.
+  On export failure (e.g. overly complex scores), retries per-page
+  via _pdf_to_musicxml_chunked, merging partial results.
 
 Exports:
   - pdf_to_musicxml(pdf_path, out_dir) -> Path
+  - extract_bar_coords_for_output(out_dir) -> list[dict]
   - AudiverisMissing exception
 
 Depends on:
   - external: `audiveris` on PATH (or AUDIVERIS_CMD env override)
+  - external: `gs` (ghostscript) for page splitting and counting
 
 Invariants & gotchas:
   - Audiveris writes <stem>.mxl; we unpack it to .musicxml for easy
@@ -21,8 +25,10 @@ Invariants & gotchas:
     emits <stem>.mvt1.mxl etc.; we return the first one found.
   - Long-running (tens of seconds per page). Caller should not block
     the request thread on this for production.
+  - Chunked output lands in chunk_NNN/ subdirs. extract_bar_coords_for_output
+    detects this layout and overrides page numbers to match the original PDF.
 
-Last updated: Sprint 37 (2026-05-23) -- catch FileNotFoundError in _run_audiveris → AudiverisMissing for cleaner attribution
+Last updated: Sprint 37 (2026-05-23) -- per-page chunked fallback for export failures; extract_bar_coords_for_output
 """
 from __future__ import annotations
 
@@ -70,6 +76,34 @@ def _page_dims_pts(pdf_path: Path) -> tuple[float, float]:
                 h = float(parts[4]) - float(parts[2])
                 max_w, max_h = max(max_w, w), max(max_h, h)
     return (max_w or 595.0, max_h or 842.0)
+
+
+def _count_pdf_pages(pdf_path: Path) -> int:
+    gs = shutil.which("gs") or shutil.which("ghostscript")
+    if gs is None:
+        return 1
+    result = subprocess.run(
+        [gs, "-dNOPAUSE", "-dBATCH", "-sDEVICE=bbox", str(pdf_path)],
+        capture_output=True, text=True,
+    )
+    count = sum(
+        1 for line in (result.stdout + result.stderr).splitlines()
+        if line.startswith("%%BoundingBox:")
+    )
+    return count if count > 0 else 1
+
+
+def _extract_pdf_page(pdf_path: Path, page_num: int, out_path: Path) -> None:
+    """Extract a single 1-based page from a PDF using ghostscript."""
+    gs = shutil.which("gs") or shutil.which("ghostscript")
+    if gs is None:
+        raise RuntimeError("ghostscript not found; cannot split PDF pages")
+    subprocess.run(
+        [gs, "-dNOPAUSE", "-dBATCH", "-sDEVICE=pdfwrite",
+         f"-dFirstPage={page_num}", f"-dLastPage={page_num}",
+         f"-sOutputFile={out_path}", str(pdf_path)],
+        check=True, capture_output=True, text=True,
+    )
 
 
 def _downsample_pdf(pdf_path: Path, out_dir: Path) -> Path:
@@ -127,19 +161,25 @@ def _downsample_pdf(pdf_path: Path, out_dir: Path) -> Path:
 
 
 _AUDIVERIS_TIMEOUT = int(os.environ.get("AUDIVERIS_TIMEOUT_SECS", "900"))
+_AUDIVERIS_CHUNK_TIMEOUT = int(os.environ.get("AUDIVERIS_CHUNK_TIMEOUT_SECS", "120"))
 
 
-def _run_audiveris(cmd: str, pdf_path: Path, out_dir: Path) -> None:
+def _is_export_failure(stderr: str) -> bool:
+    return "Error in export" in stderr or "Exception on input" in stderr
+
+
+def _run_audiveris(cmd: str, pdf_path: Path, out_dir: Path, timeout: int | None = None) -> None:
+    effective_timeout = timeout if timeout is not None else _AUDIVERIS_TIMEOUT
     try:
         result = subprocess.run(
             [cmd, "-batch", "-export", "-output", str(out_dir), str(pdf_path)],
             capture_output=True,
             text=True,
-            timeout=_AUDIVERIS_TIMEOUT,
+            timeout=effective_timeout,
         )
     except subprocess.TimeoutExpired:
         raise RuntimeError(
-            f"Audiveris timed out after {_AUDIVERIS_TIMEOUT}s — "
+            f"Audiveris timed out after {effective_timeout}s — "
             "score may be too long or complex"
         )
     except FileNotFoundError:
@@ -234,6 +274,148 @@ def extract_measure_coords(omr_path: Path) -> list[dict]:
     return results
 
 
+def _merge_musicxml_pages(xml_paths: list[Path], out_path: Path) -> Path:
+    """Merge per-page MusicXML files into one score-partwise document.
+
+    Renumbers measures sequentially across pages and appends each page's
+    measures to the matching part in the first (base) document.
+    """
+    if len(xml_paths) == 1:
+        shutil.copy(xml_paths[0], out_path)
+        return out_path
+
+    trees = []
+    for p in xml_paths:
+        try:
+            trees.append(ET.parse(p))
+        except ET.ParseError:
+            continue
+    if not trees:
+        raise RuntimeError("No valid MusicXML pages to merge")
+
+    base_root = trees[0].getroot()
+    next_num = 1
+
+    # Renumber measures in the base page
+    for part_el in base_root.findall("part"):
+        for i, measure in enumerate(part_el.findall("measure")):
+            measure.set("number", str(next_num + i))
+    first_parts = base_root.findall("part")
+    if first_parts:
+        next_num += len(first_parts[0].findall("measure"))
+
+    for tree in trees[1:]:
+        root = tree.getroot()
+        page_parts = root.findall("part")
+        if not page_parts:
+            continue
+        page_measure_count = len(page_parts[0].findall("measure"))
+        for part_el in page_parts:
+            part_id = part_el.get("id")
+            base_part = next(
+                (p for p in base_root.findall("part") if p.get("id") == part_id),
+                None,
+            )
+            if base_part is None:
+                continue
+            for i, measure in enumerate(part_el.findall("measure")):
+                measure.set("number", str(next_num + i))
+                base_part.append(measure)
+        next_num += page_measure_count
+
+    trees[0].write(str(out_path), xml_declaration=True, encoding="UTF-8")
+    return out_path
+
+
+def _pdf_to_musicxml_chunked(cmd: str, pdf_path: Path, out_dir: Path) -> Path:
+    """Per-page Audiveris fallback: split PDF, OMR each page, merge MusicXML."""
+    n_pages = _count_pdf_pages(pdf_path)
+    xml_paths: list[Path] = []
+
+    for page_num in range(1, n_pages + 1):
+        chunk_dir = out_dir / f"chunk_{page_num:03d}"
+        chunk_dir.mkdir(parents=True, exist_ok=True)
+        page_pdf = chunk_dir / "page.pdf"
+
+        try:
+            _extract_pdf_page(pdf_path, page_num, page_pdf)
+        except Exception:
+            continue
+
+        try:
+            _run_audiveris(cmd, page_pdf, chunk_dir, timeout=_AUDIVERIS_CHUNK_TIMEOUT)
+        except (subprocess.CalledProcessError, RuntimeError):
+            continue
+
+        mxl_files = sorted(chunk_dir.rglob("*.mxl"))
+        if mxl_files:
+            mxl = mxl_files[0]
+            xml_out = chunk_dir / (mxl.stem + ".musicxml")
+            try:
+                with zipfile.ZipFile(mxl) as zf:
+                    inner = next(
+                        (n for n in zf.namelist() if n.endswith(".xml") and not n.startswith("META-INF")),
+                        None,
+                    )
+                    if inner:
+                        xml_out.write_bytes(zf.read(inner))
+                        xml_paths.append(xml_out)
+            except Exception:
+                pass
+        else:
+            xml_files = sorted(chunk_dir.rglob("*.musicxml")) + sorted(chunk_dir.rglob("*.xml"))
+            if xml_files:
+                xml_paths.append(xml_files[0])
+
+    if not xml_paths:
+        raise RuntimeError("Audiveris page-by-page fallback produced no MusicXML output")
+
+    return _merge_musicxml_pages(xml_paths, out_dir / "merged.musicxml")
+
+
+def extract_bar_coords_for_output(out_dir: Path) -> list[dict]:
+    """Extract normalised bar coords from an OMR output directory.
+
+    Handles both single-run layout (one .omr at the top level) and chunked
+    layout (chunk_NNN/ subdirs). In the chunked case, page numbers are
+    overridden to the original PDF page number rather than the per-chunk
+    internal sheet number (which always starts at 1).
+    """
+    out_dir = Path(out_dir)
+    chunk_dirs = sorted(out_dir.glob("chunk_*"))
+    if chunk_dirs:
+        results: list[dict] = []
+        bar_seq = 0
+        for chunk_dir in chunk_dirs:
+            try:
+                page_num = int(chunk_dir.name.split("_")[1])
+            except (IndexError, ValueError):
+                continue
+            omr_files = sorted(chunk_dir.rglob("*.omr"))
+            if not omr_files:
+                continue
+            try:
+                coords = extract_measure_coords(omr_files[0])
+            except Exception:
+                continue
+            for c in coords:
+                bar_seq += 1
+                results.append({
+                    "page": page_num,
+                    "bar_seq": bar_seq,
+                    "x_frac": c["x_frac"],
+                    "y_frac": c["y_frac"],
+                    "w_frac": c["w_frac"],
+                    "h_frac": c["h_frac"],
+                })
+        return results
+
+    omr_files = sorted(out_dir.rglob("*.omr"))
+    if not omr_files:
+        return []
+    return extract_measure_coords(omr_files[0])
+
+
 def rasterize_pdf_for_display(pdf_path: Path, out_dir: Path) -> list[Path]:
     """Rasterize every page of a PDF to a colour PNG for browser display.
 
@@ -274,6 +456,8 @@ def pdf_to_musicxml(pdf_path: Path, out_dir: Path) -> Path:
         if "Too large image" in (exc.stderr or ""):
             pdf_path = _downsample_pdf(pdf_path, out_dir)
             _run_audiveris(cmd, pdf_path, out_dir)
+        elif _is_export_failure(exc.stderr or ""):
+            return _pdf_to_musicxml_chunked(cmd, pdf_path, out_dir)
         else:
             raise
 

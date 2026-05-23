@@ -40,7 +40,8 @@
         <p>Drop a PDF, MIDI, WAV, MP3, or MP4 file here, or
            <label for="file-input">browse</label></p>
         <input type="file" id="file-input" accept=".pdf,.mid,.midi,.wav,.mp3,.mp4"
-               aria-label="Choose file">
+               multiple aria-label="Choose file">
+        <p id="multi-pdf-hint" class="hint" hidden>Multiple PDFs selected — they will be treated as one continuous score.</p>
       </div>
       <div id="title-row" class="sb-row sb-row--end-align sb-mt-4">
         <div class="sb-field sb-grow">

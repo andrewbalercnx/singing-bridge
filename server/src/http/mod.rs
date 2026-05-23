@@ -66,6 +66,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/teach/:slug/library/assets",
             get(library::list_assets)
             .post(library::post_asset).layer(DefaultBodyLimit::max(upload_max)))
+        .route("/teach/:slug/library/assets/multi",
+            post(library::post_asset_multi).layer(DefaultBodyLimit::max(upload_max * 8)))
         .route("/teach/:slug/library/assets/:id",
             get(library::get_asset).delete(library::delete_asset))
         .route("/teach/:slug/library/assets/:id/parts", post(library::post_parts))

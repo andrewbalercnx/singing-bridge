@@ -9,7 +9,7 @@
 //             All other sidecar error codes → SidecarBadInput (surfaces as 422).
 //             ZIP response from /rasterise is unzipped here; caller receives Vec<(filename, bytes)>.
 //             /omr response includes parts + bar_coords so Audiveris runs exactly once per PDF.
-// Last updated: Sprint 33 (2026-05-22) -- 1000s /omr timeout (tracks 900s Audiveris); OMR_TIMEOUT logged as warn in map_code
+// Last updated: Sprint 37 (2026-05-23) -- omr_multi method for multi-PDF assets
 
 use std::time::Duration;
 
@@ -197,6 +197,46 @@ impl SidecarClient {
             bar_coords: Vec<BarCoord>,
         }
         let body: OmrResponse = resp.json().await.map_err(|_| AppError::Internal("sidecar omr parse".into()))?;
+        let musicxml = base64_decode(&body.musicxml)?;
+        Ok(OmrResult {
+            musicxml: Bytes::from(musicxml),
+            page_count: body.page_count,
+            parts: body.parts,
+            bar_coords: body.bar_coords,
+        })
+    }
+
+    pub async fn omr_multi(&self, pdfs: Vec<Bytes>) -> Result<OmrResult> {
+        let mut form = reqwest::multipart::Form::new();
+        for (i, pdf) in pdfs.into_iter().enumerate() {
+            form = form.part(
+                format!("pdf_{}", i + 1),
+                reqwest::multipart::Part::bytes(pdf.to_vec()).file_name("input.pdf"),
+            );
+        }
+
+        let resp = self
+            .client
+            .post(self.url("/omr-multi"))
+            .timeout(Duration::from_secs(1000))
+            .header("Authorization", self.auth())
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|e| Self::send_err(e, "omr-multi"))?;
+
+        let resp = Self::check(resp).await?;
+
+        #[derive(Deserialize)]
+        struct OmrResponse {
+            musicxml: String,
+            page_count: u32,
+            #[serde(default)]
+            parts: Vec<PartInfo>,
+            #[serde(default)]
+            bar_coords: Vec<BarCoord>,
+        }
+        let body: OmrResponse = resp.json().await.map_err(|_| AppError::Internal("sidecar omr-multi parse".into()))?;
         let musicxml = base64_decode(&body.musicxml)?;
         Ok(OmrResult {
             musicxml: Bytes::from(musicxml),

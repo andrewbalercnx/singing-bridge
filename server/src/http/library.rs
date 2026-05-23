@@ -3,7 +3,7 @@
 //          sidecar pipeline proxy, and authenticated media token delivery.
 // Role: Teacher-authenticated endpoints for library lifecycle management;
 //       public GET /api/media/:token for WAV + page-image delivery.
-// Exports: get_library_page, list_assets, post_asset, get_asset, delete_asset,
+// Exports: get_library_page, list_assets, post_asset, post_asset_multi, get_asset, delete_asset,
 //          post_parts, post_midi, post_rasterise, post_variant,
 //          delete_variant, get_media, recover_pending_score_renders,
 //          post_retry_variant_score
@@ -21,7 +21,7 @@
 //             score_render_status lifecycle: pending → rendering → done | failed.
 //             recover_pending_score_renders re-queues stuck variants on startup.
 //             post_parts: 422 when asset has no pdf_blob_key; enqueue is idempotent on queued/running; 409 on done.
-// Last updated: Sprint 36 (2026-05-22) -- require_auth and require_slug_owner pub(crate) for teacher_shares reuse
+// Last updated: Sprint 37 (2026-05-23) -- post_asset_multi for multi-PDF uploads; post_rasterise handles extra_pdf_blob_keys; delete_asset cleans extra PDF blobs
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use axum::{
     body::Body,
-    extract::{Path, State},
+    extract::{Multipart, Path, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{Html, IntoResponse, Json, Response},
 };
@@ -528,6 +528,97 @@ pub(crate) async fn post_asset(
 }
 
 // ---------------------------------------------------------------------------
+// Multi-PDF upload
+// ---------------------------------------------------------------------------
+
+/// POST /teach/:slug/library/assets/multi
+/// Accepts multipart/form-data with `title` (text) + `pdf_1`, `pdf_2`, ... (files).
+/// All files must be PDFs. Creates a single accompaniment asset backed by multiple PDF blobs.
+pub(crate) async fn post_asset_multi(
+    State(state): State<Arc<AppState>>,
+    Path((slug,)): Path<(String,)>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Result<Response> {
+    let teacher_id = require_auth(&state, &headers).await?;
+    require_slug_owner(&state, teacher_id, &slug).await?;
+
+    let max_bytes = state.config.accomp_upload_max_bytes as usize;
+    let mut title: Option<String> = None;
+    let mut pdf_blobs: Vec<Bytes> = Vec::new();
+
+    while let Some(field) = multipart.next_field().await
+        .map_err(|_| AppError::BadRequest("multipart parse error".into()))?
+    {
+        let name = field.name().unwrap_or("").to_string();
+        if name == "title" {
+            let t = field.text().await.map_err(|_| AppError::BadRequest("title read error".into()))?;
+            title = Some(t.trim().to_string());
+        } else if name.starts_with("pdf") {
+            let data = field.bytes().await.map_err(|_| AppError::PayloadTooLarge)?;
+            if data.len() > max_bytes {
+                return Err(AppError::PayloadTooLarge);
+            }
+            if data.len() < 4 || &data[..4] != &PDF_MAGIC {
+                return Err(AppError::UnsupportedFileType);
+            }
+            pdf_blobs.push(data);
+        }
+    }
+
+    let title = title.filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::BadRequest("title required".into()))?;
+    if title.len() > 255 {
+        return Err(AppError::BadRequest("title exceeds 255 bytes".into()));
+    }
+    if pdf_blobs.is_empty() {
+        return Err(AppError::BadRequest("at least one PDF required".into()));
+    }
+
+    // Store all blobs, rolling back on failure.
+    let mut blob_keys: Vec<String> = Vec::with_capacity(pdf_blobs.len());
+    for blob in &pdf_blobs {
+        let key = format!("{}.pdf", uuid::Uuid::new_v4());
+        if let Err(e) = state.blob.put(&key, Box::pin(std::io::Cursor::new(blob.to_vec()))).await {
+            for k in &blob_keys { let _ = state.blob.delete(k).await; }
+            return Err(AppError::Internal(e.to_string().into()));
+        }
+        blob_keys.push(key);
+    }
+
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let first_key = &blob_keys[0];
+    let extra_keys = &blob_keys[1..];
+
+    let r: std::result::Result<(i64,), sqlx::Error> = sqlx::query_as(
+        "INSERT INTO accompaniments (teacher_id, title, pdf_blob_key, extra_pdf_blob_keys, created_at)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+    )
+    .bind(teacher_id)
+    .bind(&title)
+    .bind(first_key)
+    .bind(extra_keys)
+    .bind(now)
+    .fetch_one(&state.db)
+    .await;
+
+    let id = match r {
+        Ok((id,)) => id,
+        Err(e) => {
+            for k in &blob_keys { let _ = state.blob.delete(k).await; }
+            return Err(AppError::Sqlx(e));
+        }
+    };
+
+    Ok((StatusCode::CREATED, Json(serde_json::json!({
+        "id": id,
+        "title": title,
+        "kind": "pdf",
+        "part_count": blob_keys.len(),
+    }))).into_response())
+}
+
+// ---------------------------------------------------------------------------
 // Get asset detail
 // ---------------------------------------------------------------------------
 
@@ -744,8 +835,8 @@ pub(crate) async fn delete_asset(
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
 
     // Collect blob keys for token invalidation before soft-deleting.
-    let row: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT pdf_blob_key, midi_blob_key, page_blob_keys_json
+    let row: Option<(Option<String>, Vec<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT pdf_blob_key, extra_pdf_blob_keys, midi_blob_key, page_blob_keys_json
          FROM accompaniments
          WHERE id = $1 AND teacher_id = $2 AND deleted_at IS NULL",
     )
@@ -754,7 +845,7 @@ pub(crate) async fn delete_asset(
     .fetch_optional(&state.db)
     .await?;
 
-    let (pdf_key, midi_key, pages_json) = row.ok_or(AppError::NotFound)?;
+    let (pdf_key, extra_pdf_keys, midi_key, pages_json) = row.ok_or(AppError::NotFound)?;
 
     let variant_wav_keys: Vec<(String,)> = sqlx::query_as(
         "SELECT wav_blob_key FROM accompaniment_variants
@@ -784,6 +875,7 @@ pub(crate) async fn delete_asset(
     // Invalidate all tokens for the deleted blobs.
     let mut all_keys: Vec<String> = Vec::new();
     if let Some(k) = pdf_key { all_keys.push(k); }
+    all_keys.extend(extra_pdf_keys);
     if let Some(k) = midi_key { all_keys.push(k); }
     let page_keys: Vec<String> = pages_json
         .as_deref()
@@ -1030,30 +1122,60 @@ pub(crate) async fn post_rasterise(
     let teacher_id = require_auth(&state, &headers).await?;
     require_slug_owner(&state, teacher_id, &slug).await?;
 
-    let (pdf_key, existing_coords_json) = require_pdf_key_and_coords(&state, asset_id, teacher_id).await?;
-    let pdf = state
-        .blob
-        .get_bytes(&pdf_key)
-        .await
-        .map_err(|_| AppError::Internal("pdf blob read".into()))?;
+    let row: Option<(Option<String>, Vec<String>, Option<String>)> = sqlx::query_as(
+        "SELECT pdf_blob_key, extra_pdf_blob_keys, bar_coords_json
+         FROM accompaniments
+         WHERE id = $1 AND teacher_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(asset_id)
+    .bind(teacher_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let (pdf_key_opt, extra_keys, existing_coords_json) = row.ok_or(AppError::NotFound)?;
+    let pdf_key = pdf_key_opt.ok_or_else(|| AppError::BadRequest("asset has no PDF".into()))?;
 
-    // If bar_coords were computed during OMR, skip the /bar_coords sidecar call.
-    let (coords_json, pages) = if let Some(cj) = existing_coords_json {
-        let pages = state.sidecar.rasterise(pdf, 150).await?;
-        (cj, pages)
-    } else {
-        let (coords_result, pages_result) = tokio::join!(
-            state.sidecar.bar_coords(pdf.clone()),
-            state.sidecar.rasterise(pdf, 150),
-        );
-        let coords = coords_result?;
-        let pages = pages_result?;
-        let cj = serde_json::to_string(&coords)
-            .map_err(|_| AppError::Internal("coords json".into()))?;
-        if cj.len() > BAR_COORDS_LIMIT {
-            return Err(AppError::BadRequest("bar coords JSON exceeds 500 KB limit".into()));
+    let all_pdf_keys: Vec<String> = std::iter::once(pdf_key)
+        .chain(extra_keys)
+        .collect();
+
+    // Rasterise all PDFs in order; bar_coords from OMR are reused when available.
+    let (coords_json, pages) = if all_pdf_keys.len() == 1 {
+        let pdf = state.blob.get_bytes(&all_pdf_keys[0]).await
+            .map_err(|_| AppError::Internal("pdf blob read".into()))?;
+        if let Some(cj) = existing_coords_json {
+            let pages = state.sidecar.rasterise(pdf, 150).await?;
+            (cj, pages)
+        } else {
+            let (coords_result, pages_result) = tokio::join!(
+                state.sidecar.bar_coords(pdf.clone()),
+                state.sidecar.rasterise(pdf, 150),
+            );
+            let coords = coords_result?;
+            let pages = pages_result?;
+            let cj = serde_json::to_string(&coords)
+                .map_err(|_| AppError::Internal("coords json".into()))?;
+            if cj.len() > BAR_COORDS_LIMIT {
+                return Err(AppError::BadRequest("bar coords JSON exceeds 500 KB limit".into()));
+            }
+            (cj, pages)
         }
-        (cj, pages)
+    } else {
+        // Multi-PDF: bar_coords must already exist from omr-multi.
+        let cj = existing_coords_json.ok_or_else(||
+            AppError::BadRequest("multi-PDF asset requires OMR before rasterise".into())
+        )?;
+        let mut all_pages: Vec<(String, Bytes)> = Vec::new();
+        for key in &all_pdf_keys {
+            let pdf = state.blob.get_bytes(key).await
+                .map_err(|_| AppError::Internal("pdf blob read".into()))?;
+            let pages = state.sidecar.rasterise(pdf, 150).await?;
+            all_pages.extend(pages);
+        }
+        // Re-sequence filenames (each /rasterise call returns page_0001.png etc.)
+        let all_pages: Vec<(String, Bytes)> = all_pages.into_iter().enumerate()
+            .map(|(i, (_, b))| (format!("page_{:04}.png", i + 1), b))
+            .collect();
+        (cj, all_pages)
     };
 
     // Store page image blobs, collecting their keys.

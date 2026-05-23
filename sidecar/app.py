@@ -14,7 +14,11 @@ Invariants: Every non-/healthz endpoint requires Authorization: Bearer <SIDECAR_
             saturated they return 503/OMR_BUSY so the server can surface the
             "Sheet music tools unavailable" banner instead of queuing requests
             that would exhaust JVM heap.
-Last updated: Sprint 33 (2026-05-22) -- OMR_TIMEOUT error code distinguishes timeout from other OMR failures
+            Runtime probes: at startup a background thread runs each binary once to
+            verify it actually works (not just that it is on PATH). Results are
+            cached in _runtime_probe_results and merged into /healthz. A binary
+            that is on PATH but fails its runtime probe is reported as "degraded".
+Last updated: Sprint 37 (2026-05-23) -- add startup runtime probes to healthz; FileNotFoundError → AudiverisMissing
 """
 from __future__ import annotations
 
@@ -22,6 +26,7 @@ import base64
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -91,8 +96,59 @@ except (ValueError, TypeError) as _exc:
     sys.exit(1)
 _omr_semaphore = threading.BoundedSemaphore(OMR_CONCURRENCY)
 
+# ---------------------------------------------------------------------------
+# Runtime probes — run once at startup in a background thread.
+# Verifies each binary actually executes, not just that it is on PATH.
+# Results are merged into /healthz; a binary that exists but cannot run is
+# reported as "degraded" so the Rust server's healthz returns 503.
+# ---------------------------------------------------------------------------
+_runtime_probe_results: dict = {}
+_runtime_probes_ready = threading.Event()
+
+
+def _probe_binary_runtime(cmd: str | None, args: list, timeout: int) -> dict:
+    """Run cmd with args and return status dict. Accepts non-zero exit codes —
+    any output (stdout/stderr) means the binary started successfully."""
+    if cmd is None:
+        return {"status": "missing"}
+    try:
+        r = subprocess.run(
+            [cmd] + args,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        if r.stdout or r.stderr or r.returncode == 0:
+            return {"status": "ok"}
+        return {"status": "degraded", "exit_code": r.returncode}
+    except subprocess.TimeoutExpired:
+        return {"status": "degraded", "detail": f"timed out after {timeout}s"}
+    except FileNotFoundError:
+        return {"status": "missing"}
+    except Exception as e:
+        return {"status": "degraded", "detail": str(e)[:200]}
+
+
+def _init_runtime_probes() -> None:
+    """Probe each binary once and cache results. Called in a daemon thread."""
+    audiveris_cmd = os.environ.get("AUDIVERIS_CMD") or shutil.which("audiveris")
+    fluidsynth_cmd = shutil.which("fluidsynth")
+    gs_cmd = shutil.which("gs") or shutil.which("ghostscript")
+
+    _runtime_probe_results.update({
+        "audiveris": _probe_binary_runtime(audiveris_cmd, ["-help"], timeout=30),
+        "fluidsynth": _probe_binary_runtime(fluidsynth_cmd, ["--version"], timeout=5),
+        "ghostscript": _probe_binary_runtime(gs_cmd, ["--version"], timeout=5),
+    })
+    _runtime_probes_ready.set()
+    # Logged after Flask app is created.
+
+
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
+
+# Start runtime probes in background so they don't delay first request.
+threading.Thread(target=_init_runtime_probes, daemon=True, name="runtime-probes").start()
 
 
 # ---------------------------------------------------------------------------
@@ -181,8 +237,6 @@ def ping():
 
 @app.route("/healthz")
 def healthz():
-    import shutil
-
     def _probe(cmd_env: str, *candidates: str) -> dict:
         override = os.environ.get(cmd_env)
         if override:
@@ -201,12 +255,32 @@ def healthz():
     sf2_path = PIANO_SF2
     sf2 = {"status": "ok", "path": sf2_path} if Path(sf2_path).exists() else {"status": "missing", "path": sf2_path}
 
+    # Merge runtime probe results once the background thread has completed.
+    # A binary on PATH that fails its runtime probe is reported as "degraded"
+    # so the Rust server's /healthz returns 503.
+    if _runtime_probes_ready.is_set():
+        for key, component in [
+            ("audiveris", audiveris),
+            ("fluidsynth", fluidsynth),
+            ("ghostscript", ghostscript),
+        ]:
+            probe = _runtime_probe_results.get(key, {})
+            component["runtime"] = probe.get("status", "unknown")
+            if "detail" in probe:
+                component["runtime_detail"] = probe["detail"]
+            if "exit_code" in probe:
+                component["runtime_exit_code"] = probe["exit_code"]
+            # Degrade the overall component status if the runtime check failed.
+            if component.get("status") == "ok" and probe.get("status") not in ("ok",):
+                component["status"] = "degraded"
+
     all_ok = all(
         d["status"] == "ok"
         for d in [audiveris, fluidsynth, ghostscript, sf2]
     )
     return jsonify({
         "status": "ok" if all_ok else "degraded",
+        "runtime_probes_ready": _runtime_probes_ready.is_set(),
         "audiveris": audiveris,
         "fluidsynth": fluidsynth,
         "ghostscript": ghostscript,

@@ -22,7 +22,7 @@ Invariants & gotchas:
   - Long-running (tens of seconds per page). Caller should not block
     the request thread on this for production.
 
-Last updated: Sprint 33 (2026-05-22) -- increase default timeout 480→900s; OMR_TIMEOUT error code for timeouts
+Last updated: Sprint 37 (2026-05-23) -- catch FileNotFoundError in _run_audiveris → AudiverisMissing for cleaner attribution
 """
 from __future__ import annotations
 
@@ -142,6 +142,8 @@ def _run_audiveris(cmd: str, pdf_path: Path, out_dir: Path) -> None:
             f"Audiveris timed out after {_AUDIVERIS_TIMEOUT}s — "
             "score may be too long or complex"
         )
+    except FileNotFoundError:
+        raise AudiverisMissing(f"audiveris binary not executable: {cmd!r}")
     if result.returncode != 0:
         combined = result.stdout + result.stderr
         raise subprocess.CalledProcessError(

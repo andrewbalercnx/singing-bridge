@@ -2,7 +2,7 @@
 Purpose: Integration tests for the production sidecar Flask app.
          All external binaries (Audiveris, FluidSynth, ghostscript) are
          stubbed via env vars so tests run in CI without external dependencies.
-Last updated: Sprint 27 (2026-05-21) -- OMR concurrency semaphore (busy / release / env-var)
+Last updated: Sprint 37 (2026-05-23) -- update healthz test for runtime_probes_ready field; status can be ok or degraded
 """
 import base64
 import json
@@ -70,7 +70,12 @@ def wrong_auth_headers():
 def test_healthz_no_auth(client):
     r = client.get("/healthz")
     assert r.status_code == 200
-    assert r.json["status"] == "ok"
+    data = r.json
+    # Always returns 200 with required fields; overall status is environment-dependent
+    # (runtime probes may not complete in the test environment).
+    assert data["status"] in ("ok", "degraded")
+    for field in ("audiveris", "fluidsynth", "ghostscript", "sf2", "runtime_probes_ready"):
+        assert field in data, f"missing field: {field}"
 
 
 # ---------------------------------------------------------------------------

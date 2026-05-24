@@ -100,6 +100,7 @@
     var scoreViewHandle = null; // wired after mount via handle.setScoreView()
     var _assetId = null;
     var _variantId = null;
+    var _isPlaying = false;
     var _respectRepeats = false;
 
     var root = null;
@@ -179,9 +180,11 @@
           _lobbyAudio = new Audio('/api/media/' + token);
           _lobbyAudio.addEventListener('ended', _destroyLobbyAudio);
           _lobbyAudio.addEventListener('error', _destroyLobbyAudio);
-          if (typeof window !== 'undefined' && window.sbDevicePicker) window.sbDevicePicker.applySinkId(_lobbyAudio);
         }
-        _lobbyAudio.play().catch(_destroyLobbyAudio);
+        var el = _lobbyAudio;
+        var sinkP = (typeof window !== 'undefined' && window.sbDevicePicker)
+          ? window.sbDevicePicker.applySinkId(el) : Promise.resolve();
+        sinkP.then(function () { el.play().catch(_destroyLobbyAudio); });
       }
 
       panelEl.pauseBtn.addEventListener('click', function () {
@@ -231,8 +234,7 @@
         // Live mode — WS path.
         if (!_assetId || !_variantId) return;
         var posMs = audio ? Math.round(audio.currentTime * 1000) : serverPositionMs;
-        var isPlaying = audio && !audio.paused;
-        if (isPlaying) {
+        if (_isPlaying) {
           _sendWs({ type: 'accompaniment_pause', position_ms: posMs });
         } else {
           _sendWs({ type: 'accompaniment_play', asset_id: Number(_assetId), variant_id: Number(_variantId), position_ms: posMs });
@@ -368,7 +370,6 @@
             panelEl.setDuration(Math.round(audio.duration * 1000));
           }
         });
-        if (typeof window !== 'undefined' && window.sbDevicePicker) window.sbDevicePicker.applySinkId(audio);
       }
     }
 
@@ -381,6 +382,7 @@
       stopRaf();
 
       var isPlaying = !!state.is_playing;
+      _isPlaying = isPlaying;
       var assetId = state.asset_id;
       var wavUrl = state.wav_url || null;
       var barTimings = state.bar_timings || null;
@@ -403,6 +405,7 @@
         // Cleared state.
         stopRaf();
         _respectRepeats = false;
+        _isPlaying = false;
         _assetId = null; _variantId = null;
         if (audio) { audio.pause(); audio.src = ''; }
         if (statusEl) statusEl.textContent = 'No accompaniment';
@@ -442,8 +445,13 @@
         audio.currentTime = (serverPositionMs + latencyOffsetMs) / 1000;
 
         if (isPlaying) {
-          audio.play().catch(function (e) {
-            console.warn('[accompaniment-drawer] audio.play() rejected', e);
+          var _el = audio;
+          var _sinkP = (typeof window !== 'undefined' && window.sbDevicePicker)
+            ? window.sbDevicePicker.applySinkId(_el) : Promise.resolve();
+          _sinkP.then(function () {
+            _el.play().catch(function (e) {
+              console.warn('[accompaniment-drawer] audio.play() rejected', e);
+            });
           });
         } else {
           audio.pause();

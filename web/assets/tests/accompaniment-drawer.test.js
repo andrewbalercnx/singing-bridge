@@ -165,7 +165,7 @@ test('student role: no play/pause/stop buttons', function () {
   assert.ok(statusEl.className.indexOf('sb-accompaniment-status') !== -1);
 });
 
-test('updateState playing: Audio.play() called', function () {
+test('updateState playing: Audio.play() called', async function () {
   var { handle } = setup('teacher');
   handle.updateState({
     asset_id: 1, variant_id: 1, is_playing: true,
@@ -174,6 +174,7 @@ test('updateState playing: Audio.play() called', function () {
     server_time_ms: fakeNow,
   });
   assert.ok(lastAudio, 'Audio created');
+  await Promise.resolve(); // flush applySinkId().then(play) microtask
   assert.ok(!lastAudio.paused, 'audio.play() called');
 });
 

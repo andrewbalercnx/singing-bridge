@@ -9,7 +9,7 @@
 //             All other sidecar error codes → SidecarBadInput (surfaces as 422).
 //             ZIP response from /rasterise is unzipped here; caller receives Vec<(filename, bytes)>.
 //             /omr response includes parts + bar_coords so Audiveris runs exactly once per PDF.
-// Last updated: Sprint 37 (2026-05-23) -- omr_multi method; 5000s timeout for chunked OMR
+// Last updated: Sprint 37 (2026-05-24) -- omr_multi method; 5000s timeout for chunked OMR; 600s for render-score
 
 use std::time::Duration;
 
@@ -341,9 +341,11 @@ impl SidecarClient {
             .text("part_indices", indices_json)
             .text("transpose_semitones", transpose_semitones.to_string());
 
+        // Verovio rendering a complex multi-part score can take several minutes.
         let resp = self
             .client
             .post(self.url("/render-score"))
+            .timeout(Duration::from_secs(600))
             .header("Authorization", self.auth())
             .multipart(form)
             .send()

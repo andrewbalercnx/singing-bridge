@@ -2,7 +2,7 @@
 <!--
   File: web/library.html
   Purpose: Teacher accompaniment library — upload, OMR flow, synthesise, manage variants.
-  Last updated: Sprint 33 (2026-05-22) -- Parts replaces Voices; Version replaces Variant in aria-label.
+  Last updated: Sprint 37 (2026-05-24) -- audio device picker in topbar.
 -->
 <html lang="en">
 <head>
@@ -24,6 +24,7 @@
     <span class="sb-topbar__brand"><span class="sb-topbar__brand-dot"></span>singing-bridge</span>
     <span class="sb-topbar__meta">Accompaniment library</span>
     <span class="sb-topbar__spacer"></span>
+    <div id="audio-device-picker"></div>
     <a id="back-link" class="sb-btn sb-btn--ghost sb-btn--sm" href="#">← Back to room</a>
   </header>
 
@@ -146,6 +147,7 @@
     </dialog>
   </main>
 
+  <script src="/assets/device-picker.js"></script>
   <script src="/assets/library.js"></script>
 </body>
 </html>

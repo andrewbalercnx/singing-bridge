@@ -14,7 +14,7 @@
 //             initShareModal handler registered once at init — no listener accumulation.
 //             share modal: student display_name and asset title rendered via textContent (XSS guard).
 //             _resetShareModal zeroes all _shareModal* state between openings.
-// Last updated: Sprint 37 (2026-05-23) -- failed OMR slot is tappable on mobile; text updated to "tap to retry"
+// Last updated: Sprint 37 (2026-05-24) -- audio device picker mounted in topbar
 
 (function (root, factory) {
   'use strict';
@@ -1860,6 +1860,7 @@
     var bannerEl = document.getElementById('sidecar-banner');
     document.getElementById('sidecar-banner-close')
       .addEventListener('click', function () { hide503Banner(bannerEl); });
+    if (window.sbDevicePicker) window.sbDevicePicker.mount('audio-device-picker');
     initUpload(bannerEl);
     initShareModal();
     initSynthModal();

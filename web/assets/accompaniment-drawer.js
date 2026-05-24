@@ -18,7 +18,7 @@
 //             updateState is a no-op in lobby mode (_lobbyMode guard at top).
 //             _destroyLobbyAudio called on error, ended, exitLobbyMode, enterLobbyMode, teardown.
 //             _pendingPreviewFetch cleared unconditionally before lobby-mode guard in .then().
-// Last updated: Sprint 26 (2026-05-15) -- SCORE_LEAD_AHEAD_MS=500; repeats modulo using audio.duration/2 when respect_repeats
+// Last updated: Sprint 37 (2026-05-24) -- applySinkId on audio element creation; sb-output-changed listener for live device switch
 
 (function (root, factory) {
   'use strict';
@@ -179,6 +179,7 @@
           _lobbyAudio = new Audio('/api/media/' + token);
           _lobbyAudio.addEventListener('ended', _destroyLobbyAudio);
           _lobbyAudio.addEventListener('error', _destroyLobbyAudio);
+          if (typeof window !== 'undefined' && window.sbDevicePicker) window.sbDevicePicker.applySinkId(_lobbyAudio);
         }
         _lobbyAudio.play().catch(_destroyLobbyAudio);
       }
@@ -367,6 +368,7 @@
             panelEl.setDuration(Math.round(audio.duration * 1000));
           }
         });
+        if (typeof window !== 'undefined' && window.sbDevicePicker) window.sbDevicePicker.applySinkId(audio);
       }
     }
 
@@ -470,7 +472,16 @@
       }
     }
 
+    function _onOutputChanged() {
+      if (typeof window !== 'undefined' && window.sbDevicePicker) {
+        if (audio) window.sbDevicePicker.applySinkId(audio);
+        if (_lobbyAudio) window.sbDevicePicker.applySinkId(_lobbyAudio);
+      }
+    }
+    if (typeof window !== 'undefined') window.addEventListener('sb-output-changed', _onOutputChanged);
+
     function teardown() {
+      if (typeof window !== 'undefined') window.removeEventListener('sb-output-changed', _onOutputChanged);
       stopRaf();
       _destroyLobbyAudio();
       if (audio) {

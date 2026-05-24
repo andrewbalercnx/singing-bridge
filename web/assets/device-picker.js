@@ -9,7 +9,7 @@
 // Invariants: Degrades gracefully when APIs are unavailable. Never throws.
 //             Output selection is a no-op when setSinkId is unsupported (Firefox, Safari).
 //             Input selection takes effect on the next getUserMedia call (session start).
-// Last updated: Sprint 26 (2026-04-29) -- initial implementation
+// Last updated: Sprint 37 (2026-05-24) -- dispatch sb-output-changed event on speaker change
 
 (function () {
   'use strict';
@@ -122,6 +122,7 @@
         spkRow.appendChild(buildSelect(result.outputs, get(OUTPUT_KEY), function (id) {
           save(OUTPUT_KEY, id);
           applyAllSinkIds();
+          window.dispatchEvent(new CustomEvent('sb-output-changed', { detail: { deviceId: id } }));
         }));
         inner.appendChild(spkRow);
       }

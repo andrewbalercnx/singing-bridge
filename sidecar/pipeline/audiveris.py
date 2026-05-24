@@ -28,7 +28,7 @@ Invariants & gotchas:
   - Chunked output lands in chunk_NNN/ subdirs. extract_bar_coords_for_output
     detects this layout and overrides page numbers to match the original PDF.
 
-Last updated: Sprint 37 (2026-05-23) -- variable part-count merge; voice/piano classification; clef ordering
+Last updated: Sprint 37 (2026-05-24) -- fix rest-fill measure missing attributes (verovio single-track bug); drop noise voice parts below 5% pitched threshold
 """
 from __future__ import annotations
 
@@ -438,7 +438,12 @@ def _merge_musicxml_pages(xml_paths: list[Path], out_path: Path) -> Path:
         piano_out_parts.append(pe)
 
     # --- Append measures page by page ---
+    # _first_attrs tracks the first <attributes> element seen for each slot so we can
+    # inject it into measure-1 of parts that begin with rest-fill (verovio requires
+    # <attributes> in the first measure of every part to render it).
     next_num = 1
+    _first_attrs: dict[tuple, ET.Element] = {}
+
     for page_voices, page_piano in page_data:
         _vs = page_voices[0][1] if page_voices else None
         _ps = page_piano[0][1] if page_piano else None
@@ -451,6 +456,13 @@ def _merge_musicxml_pages(xml_paths: list[Path], out_path: Path) -> Path:
                     mc = ET.fromstring(ET.tostring(m))
                     mc.set("number", str(next_num + j))
                     out_part.append(mc)
+                key = ("v", i)
+                if key not in _first_attrs:
+                    for m in page_voices[i][1].findall("measure"):
+                        a = m.find("attributes")
+                        if a is not None:
+                            _first_attrs[key] = ET.fromstring(ET.tostring(a))
+                            break
             else:
                 for j in range(page_measure_count):
                     out_part.append(_make_rest_measure(next_num + j))
@@ -461,11 +473,61 @@ def _merge_musicxml_pages(xml_paths: list[Path], out_path: Path) -> Path:
                     mc = ET.fromstring(ET.tostring(m))
                     mc.set("number", str(next_num + j))
                     out_part.append(mc)
+                key = ("p", i)
+                if key not in _first_attrs:
+                    for m in page_piano[i][1].findall("measure"):
+                        a = m.find("attributes")
+                        if a is not None:
+                            _first_attrs[key] = ET.fromstring(ET.tostring(a))
+                            break
             else:
                 for j in range(page_measure_count):
                     out_part.append(_make_rest_measure(next_num + j))
 
         next_num += page_measure_count
+
+    # Fix 1: Inject <attributes> into the first measure of any part that begins with a
+    # rest-fill measure.  Verovio silently skips parts whose first measure lacks <attributes>.
+    for key, out_part in (
+        [(("v", i), p) for i, p in enumerate(voice_out_parts)]
+        + [(("p", i), p) for i, p in enumerate(piano_out_parts)]
+    ):
+        measures = out_part.findall("measure")
+        if measures and measures[0].find("attributes") is None:
+            saved = _first_attrs.get(key)
+            if saved is not None:
+                measures[0].insert(0, ET.fromstring(ET.tostring(saved)))
+
+    # Fix 2: Drop voice parts whose pitched-note measure count is below 5% of total
+    # (minimum 2).  Parts with almost no pitched content are OMR noise from pages that
+    # misidentified extra staves; they pollute the synthesised track list and the score.
+    # Guard: only apply when total_m >= 10 so small test fixtures are unaffected and
+    # short scores don't trigger false-positive drops.
+    total_m = next_num - 1
+    noise_indices: set[int] = set()
+    if total_m >= 10:
+        min_pitched = max(2, round(total_m * 0.05))
+        for i, out_part in enumerate(voice_out_parts):
+            pitched = sum(1 for m in out_part.findall("measure") if m.find(".//pitch") is not None)
+            if pitched < min_pitched:
+                noise_indices.add(i)
+
+    if noise_indices:
+        drop_ids = {f"Pv{i + 1}" for i in noise_indices}
+        keep_ids = [f"Pv{i + 1}" for i in range(max_v) if i not in noise_indices]
+        rename = {old: f"Pv{new_i + 1}" for new_i, old in enumerate(keep_ids)}
+        for sp in list(out_part_list.findall("score-part")):
+            pid = sp.get("id", "")
+            if pid in drop_ids:
+                out_part_list.remove(sp)
+            elif pid in rename:
+                sp.set("id", rename[pid])
+        for pe in list(out_root.findall("part")):
+            pid = pe.get("id", "")
+            if pid in drop_ids:
+                out_root.remove(pe)
+            elif pid in rename:
+                pe.set("id", rename[pid])
 
     ET.ElementTree(out_root).write(str(out_path), xml_declaration=True, encoding="UTF-8")
     return out_path

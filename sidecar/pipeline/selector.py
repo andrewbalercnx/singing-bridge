@@ -32,7 +32,7 @@ Invariants & gotchas:
     bar) are corrected per bar and all parts hit every bar line at the
     same tick.
 
-Last updated: Sprint 29 (2026-05-10) -- transpose in single music21 pass; no second parse
+Last updated: Sprint 37 (2026-05-24) -- fast ET-only part filter for transpose=0; music21 path only when transposing
 """
 from __future__ import annotations
 
@@ -608,12 +608,56 @@ def extract_bar_coords_from_svgs(svg_strings: list[str]) -> list[dict]:
     return coords
 
 
+def _filter_parts_xml(musicxml_path: Path, part_indices: list[int], out_path: Path) -> Path:
+    """Fast ET-only part filter — no music21, no deepcopy.
+
+    Used when transpose_semitones=0. For large merged scores (18-movement
+    operas, etc.) the music21 round-trip takes several minutes; ET takes ms.
+    """
+    import xml.etree.ElementTree as ET
+    tree = ET.parse(str(musicxml_path))
+    root = tree.getroot()
+
+    ns_prefix = ''
+    if root.tag.startswith('{'):
+        ns_prefix = root.tag.split('}')[0] + '}'
+
+    all_parts = root.findall(f'{ns_prefix}part')
+    n = len(all_parts)
+    for idx in part_indices:
+        if idx < 0 or idx >= n:
+            raise IndexError(f"part_index {idx} out of range (0..{n - 1})")
+
+    keep_ids = {all_parts[i].get('id') for i in part_indices}
+
+    part_list = root.find(f'{ns_prefix}part-list')
+    if part_list is not None:
+        for child in list(part_list):
+            if child.get('id') not in keep_ids:
+                part_list.remove(child)
+
+    for part_el in list(root.findall(f'{ns_prefix}part')):
+        if part_el.get('id') not in keep_ids:
+            root.remove(part_el)
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tree.write(str(out_path), encoding='unicode', xml_declaration=True)
+    return out_path
+
+
 def extract_parts_musicxml(
     musicxml_path: Path,
     part_indices: list[int],
     out_path: Path,
     transpose_semitones: int = 0,
 ) -> Path:
+    # Fast path: no transpose → pure XML filter, no music21 overhead.
+    # Large merged scores take minutes through music21; ET takes milliseconds.
+    if transpose_semitones == 0:
+        return _filter_parts_xml(musicxml_path, part_indices, out_path)
+
+    # Transpose path: must round-trip through music21.
     # Build a fresh Score by appending deepcopied parts individually.
     # Avoids the voice-ID inconsistencies that arise when removing parts
     # from a full deepcopy (music21's makeTies crashes on missing voice IDs).
@@ -630,24 +674,19 @@ def extract_parts_musicxml(
         for instr in list(part.recurse().getElementsByClass(instrument.Instrument)):
             instr.activeSite.remove(instr)
         part.insert(0, instrument.Piano())
-        # Explicitly mark accidentals before export so bar-line resets are
-        # correct even when the makeNotation=False fallback path is taken.
         try:
             part.makeAccidentals(inPlace=True, cautionaryNotImmediateRepeat=False)
         except Exception:
             pass
         fresh.append(part)
 
-    if transpose_semitones != 0:
-        from music21 import interval as m21interval
-        fresh = fresh.transpose(m21interval.ChromaticInterval(transpose_semitones))
+    from music21 import interval as m21interval
+    fresh = fresh.transpose(m21interval.ChromaticInterval(transpose_semitones))
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         fresh.write("musicxml", fp=str(out_path))
     except Exception:
-        # music21's makeTies crashes on inconsistent voice IDs (common in
-        # Audiveris output). Skip notation post-processing as a fallback.
         fresh.write("musicxml", fp=str(out_path), makeNotation=False)
     return out_path

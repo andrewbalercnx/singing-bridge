@@ -2,7 +2,7 @@
 // Purpose: Shared test harness — spawn_app, dev-mail reader, WS client, TestOpts config overrides.
 // Role: Keep integration-test bodies short and behaviour-focused. TestOpts allows per-test config
 //       overrides (e.g. accomp_upload_max_bytes) without spawning a full production config.
-// Last updated: Sprint 36 (2026-12-23) -- refuse a non-local test database server
+// Last updated: Sprint 37 (2026-12-23) -- trust_forwarded_for wording
 
 #![allow(dead_code)]
 
@@ -152,7 +152,7 @@ pub struct TestOpts {
     pub omr_poll_interval_ms: Option<u64>,
     /// Override OMR reaper timeout (ms). Default 200 ms in reaper boundary tests.
     pub omr_running_timeout_ms: Option<u64>,
-    /// Trust `CF-Connecting-IP` as the peer IP (default: false — socket address used).
+    /// Trust the last `X-Forwarded-For` entry as the peer IP (default: false — socket address used).
     pub trust_forwarded_for: bool,
     /// Override the mailer (defaults to DevMailer). Use FailingMailer to test 503 paths.
     pub mailer: Option<Arc<dyn singing_bridge_server::auth::mailer::Mailer>>,

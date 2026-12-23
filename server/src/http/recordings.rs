@@ -12,7 +12,7 @@
 //             Resend always issues a fresh random token (old link becomes invalid).
 //             RecordingView excludes token_hash, blob_key, teacher_id, deleted_at.
 //             Blob compensation: if DB insert fails after successful put, delete blob.
-// Last updated: Sprint 111 (2026-04-21) -- recording slot linkage
+// Last updated: Sprint 37 (2026-12-23) -- failed_attempts is INT4: the list failed for any teacher with a recording
 
 use std::sync::Arc;
 
@@ -202,7 +202,7 @@ pub(crate) async fn get_list(
 ) -> Result<Json<Vec<RecordingView>>> {
     let teacher_id = require_auth(&state, &headers).await?;
 
-    let rows: Vec<(i64, String, i64, Option<i64>, i64, Option<String>)> = match q.sort {
+    let rows: Vec<(i64, String, i64, Option<i64>, i32, Option<String>)> = match q.sort {
         SortBy::Date => sqlx::query_as(
             "SELECT id, student_email, created_at, duration_s, failed_attempts, blob_key
              FROM recordings

@@ -10,7 +10,8 @@
 //             Email comparison uses constant-time comparison (subtle::ConstantTimeEq).
 //             accessed_at is set on first successful verify and is immutable thereafter.
 //             Per-IP limit: gate_rate_limit_per_ip attempts per gate_rate_limit_window_secs.
-// Last updated: Sprint 6 (2026-04-18) -- initial implementation
+//             The page alone may play media from the blob store (CSP media-src).
+// Last updated: Sprint 37 (2026-12-23) -- caller address from resolve_peer_ip; failed_attempts is INT4; CSP allows the player
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -26,7 +27,9 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::error::{AppError, Result};
+use crate::http::security_headers::EXPECTED_CSP;
 use crate::state::AppState;
+use crate::ws::resolve_peer_ip;
 
 // ---------------------------------------------------------------------------
 // GET /recording/:token — serve the gate page
@@ -46,6 +49,12 @@ pub(crate) async fn get_recording_page(
     let mut resp = Html(html).into_response();
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    // The player loads the recording straight from storage, which the site-wide policy blocks.
+    if let Some(origin) = state.blob.media_origin() {
+        let csp = format!("{EXPECTED_CSP}; media-src 'self' {origin}");
+        let value = HeaderValue::from_str(&csp).map_err(|e| AppError::Internal(e.to_string().into()))?;
+        resp.headers_mut().insert(header::CONTENT_SECURITY_POLICY, value);
+    }
     Ok(resp)
 }
 
@@ -74,16 +83,7 @@ pub(crate) async fn post_verify(
         return Err(AppError::NotFound);
     }
 
-    // In production (trust_forwarded_for=true), CF-Connecting-IP is mandatory; no XFF fallback.
-    let peer_ip = if state.config.trust_forwarded_for {
-        headers
-            .get("CF-Connecting-IP")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<std::net::IpAddr>().ok())
-            .ok_or_else(|| AppError::BadRequest("missing CF-Connecting-IP header".into()))?
-    } else {
-        addr.ip()
-    };
+    let peer_ip = resolve_peer_ip(&state.config, &headers, addr);
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
 
     // Decode token and compute hash before acquiring the transaction.
@@ -130,7 +130,7 @@ pub(crate) async fn post_verify(
     let mut tx = state.db.begin().await?;
 
     // Look up recording by token hash (not deleted).
-    let row: Option<(i64, Vec<u8>, Option<String>, i64)> = sqlx::query_as(
+    let row: Option<(i64, Vec<u8>, Option<String>, i32)> = sqlx::query_as(
         "SELECT id, student_email_hash, blob_key, failed_attempts
          FROM recordings
          WHERE token_hash = $1 AND deleted_at IS NULL",

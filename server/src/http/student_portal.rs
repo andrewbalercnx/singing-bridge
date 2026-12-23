@@ -15,7 +15,7 @@
 //             GET /student/recordings/:id returns 404 (not redirect) when unauthenticated.
 //             Email-hash fallback uses hash_token(&lower(email)) — no pepper.
 //             nav_bar: exactly one tab carries aria-current="page"; others carry no aria-current.
-// Last updated: Sprint 36 (2026-05-22) -- StudentTab enum; nav_bar; get_student_library
+// Last updated: Sprint 37 (2026-12-23) -- caller address from resolve_peer_ip
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -38,6 +38,7 @@ use crate::auth::student_login::{check_login_rate, consume_login_token, issue_lo
 use crate::error::{AppError, Result};
 use crate::http::signup::html_escape_attr;
 use crate::state::AppState;
+use crate::ws::resolve_peer_ip;
 
 const LOGIN_RATE_LIMITS: Limits = Limits {
     per_email: 5,
@@ -171,7 +172,7 @@ pub async fn post_student_login(
         return no_store((StatusCode::BAD_REQUEST, Html("invalid email")).into_response());
     }
 
-    let peer_ip = peer_ip_string(&state, &headers, addr);
+    let peer_ip = resolve_peer_ip(&state.config, &headers, addr).to_string();
 
     // Rate limit check.
     match check_login_rate(&state.db, &email, &peer_ip, &LOGIN_RATE_LIMITS).await {
@@ -212,26 +213,6 @@ pub async fn post_student_login(
 fn build_auth_url(base: &url::Url, raw_token: &str) -> String {
     // Use fragment (#) so the token is never sent to the server in any request URL.
     format!("{}/student/auth#token={}", base.as_str().trim_end_matches('/'), raw_token)
-}
-
-fn peer_ip_string(
-    state: &AppState,
-    headers: &HeaderMap,
-    addr: SocketAddr,
-) -> String {
-    if state.config.trust_forwarded_for {
-        headers
-            .get("CF-Connecting-IP")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| {
-                let t = s.trim();
-                // Cap at 45 chars (IPv6 max 39 + padding) to bound DB key size.
-                if t.len() > 45 { addr.ip().to_string() } else { t.to_string() }
-            })
-            .unwrap_or_else(|| addr.ip().to_string())
-    } else {
-        addr.ip().to_string()
-    }
 }
 
 // ---------------------------------------------------------------------------

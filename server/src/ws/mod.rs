@@ -9,7 +9,7 @@
 //             Role is decided on the first LobbyJoin/LobbyWatch and immutable
 //             thereafter. SessionMetrics rate-limited to 1 frame per 5 s.
 //             loss_bp clamped to [0, 10000] before persist (100% = 10000 bp).
-// Last updated: Sprint 32a (2026-05-21) -- resolve student cookie at upgrade; authenticated student in handle_lobby_join
+// Last updated: Sprint 37 (2026-12-23) -- peer IP is the last X-Forwarded-For entry only
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
@@ -54,33 +54,24 @@ use crate::ws::session_log::{close_row, EndedReason};
 
 /// Resolve the peer IP from request headers + socket address.
 ///
-/// In prod (trust_forwarded_for=true): prefer `CF-Connecting-IP` (set by
-/// Cloudflare), then fall back to the first token of `X-Forwarded-For`.
-/// An unparse-able / missing header falls through to the socket addr.
+/// In prod (trust_forwarded_for=true) the socket belongs to Azure's ingress, which appends
+/// the caller's address to `X-Forwarded-For`. Only that last entry is trusted: a caller can
+/// send any earlier entry, and any `CF-Connecting-IP`, because the site isn't behind
+/// Cloudflare's proxy. A missing or malformed last entry falls through to the socket addr.
 ///
 /// In dev (trust_forwarded_for=false): always use the socket addr directly.
 pub fn resolve_peer_ip(config: &Config, headers: &HeaderMap, addr: SocketAddr) -> IpAddr {
     if !config.trust_forwarded_for {
         return addr.ip();
     }
-    // Prefer CF-Connecting-IP (Cloudflare rewrites this).
-    if let Some(cf_ip) = headers
-        .get("CF-Connecting-IP")
+    headers
+        .get_all("X-Forwarded-For")
+        .iter()
+        .next_back()
         .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.rsplit(',').next())
         .and_then(|s| s.trim().parse::<IpAddr>().ok())
-    {
-        return cf_ip;
-    }
-    // Fall through to X-Forwarded-For first token.
-    if let Some(xff_ip) = headers
-        .get("X-Forwarded-For")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .and_then(|s| s.trim().parse::<IpAddr>().ok())
-    {
-        return xff_ip;
-    }
-    addr.ip()
+        .unwrap_or_else(|| addr.ip())
 }
 
 pub async fn ws_upgrade(
@@ -1039,48 +1030,43 @@ mod tests {
     #[test]
     fn dev_mode_uses_socket_addr() {
         let c = make_config(false);
-        let h = headers_with(&[("CF-Connecting-IP", "1.2.3.4")]);
+        let h = headers_with(&[("X-Forwarded-For", "1.2.3.4")]);
         let ip = resolve_peer_ip(&c, &h, addr("10.0.0.1"));
         assert_eq!(ip.to_string(), "10.0.0.1");
     }
 
     #[test]
-    fn prod_prefers_cf_connecting_ip() {
+    fn prod_uses_last_forwarded_entry() {
+        let c = make_config(true);
+        let h = headers_with(&[("X-Forwarded-For", "5.6.7.8, 9.10.11.12")]);
+        let ip = resolve_peer_ip(&c, &h, addr("10.0.0.1"));
+        assert_eq!(ip.to_string(), "9.10.11.12");
+    }
+
+    #[test]
+    fn prod_uses_last_forwarded_header_line() {
+        let c = make_config(true);
+        let mut h = headers_with(&[("X-Forwarded-For", "5.6.7.8")]);
+        h.append("X-Forwarded-For", axum::http::HeaderValue::from_static("9.10.11.12"));
+        let ip = resolve_peer_ip(&c, &h, addr("10.0.0.1"));
+        assert_eq!(ip.to_string(), "9.10.11.12");
+    }
+
+    #[test]
+    fn prod_ignores_cf_connecting_ip() {
         let c = make_config(true);
         let h = headers_with(&[
             ("CF-Connecting-IP", "1.2.3.4"),
             ("X-Forwarded-For", "5.6.7.8"),
         ]);
         let ip = resolve_peer_ip(&c, &h, addr("10.0.0.1"));
-        assert_eq!(ip.to_string(), "1.2.3.4");
-    }
-
-    #[test]
-    fn prod_falls_back_to_xff() {
-        let c = make_config(true);
-        let h = headers_with(&[("X-Forwarded-For", "5.6.7.8, 9.10.11.12")]);
-        let ip = resolve_peer_ip(&c, &h, addr("10.0.0.1"));
         assert_eq!(ip.to_string(), "5.6.7.8");
     }
 
     #[test]
-    fn malformed_cf_header_falls_back_to_xff() {
+    fn malformed_last_entry_falls_back_to_socket() {
         let c = make_config(true);
-        let h = headers_with(&[
-            ("CF-Connecting-IP", "not-an-ip"),
-            ("X-Forwarded-For", "5.6.7.8"),
-        ]);
-        let ip = resolve_peer_ip(&c, &h, addr("10.0.0.1"));
-        assert_eq!(ip.to_string(), "5.6.7.8");
-    }
-
-    #[test]
-    fn malformed_cf_and_xff_falls_back_to_socket() {
-        let c = make_config(true);
-        let h = headers_with(&[
-            ("CF-Connecting-IP", "bad"),
-            ("X-Forwarded-For", "also-bad"),
-        ]);
+        let h = headers_with(&[("X-Forwarded-For", "5.6.7.8, also-bad")]);
         let ip = resolve_peer_ip(&c, &h, addr("10.0.0.1"));
         assert_eq!(ip.to_string(), "10.0.0.1");
     }

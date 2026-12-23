@@ -19,7 +19,7 @@ playwright install chromium
 **PostgreSQL** must be reachable and `SB_DATABASE_URL` set. Use the production database:
 
 ```bash
-export SB_DATABASE_URL="postgres://sbapp:PTj3sooCb4sPicaRoQOzUHiQ6oAUXpri@vvp-postgres.postgres.database.azure.com/singing_bridge?sslmode=verify-full"
+export SB_DATABASE_URL="$(az keyvault secret show --vault-name rcnx-shared-kv --name sb-database-url --query value -o tsv)"
 ```
 
 > **Note:** this points at the live production database — bot sessions and tokens created

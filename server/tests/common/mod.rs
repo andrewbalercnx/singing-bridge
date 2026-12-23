@@ -2,7 +2,7 @@
 // Purpose: Shared test harness — spawn_app, dev-mail reader, WS client, TestOpts config overrides.
 // Role: Keep integration-test bodies short and behaviour-focused. TestOpts allows per-test config
 //       overrides (e.g. accomp_upload_max_bytes) without spawning a full production config.
-// Last updated: Sprint 36 (2026-05-22) -- FailingMailer + mailer override; seed_student_asset uses time crate
+// Last updated: Sprint 36 (2026-12-23) -- refuse a non-local test database server
 
 #![allow(dead_code)]
 
@@ -48,7 +48,7 @@ use singing_bridge_server::{
     },
     blob::{BlobStore, DevBlobStore},
     config::Config,
-    db::{init_pool, run_migrations},
+    db::{init_pool, run_migrations, test_helpers::test_admin_url},
     http::{media_token::MediaTokenStore, router},
     sidecar::SidecarClient,
     state::AppState,
@@ -296,8 +296,7 @@ pub async fn spawn_app_with(opts: TestOpts) -> TestApp {
 
     // Create a unique per-test PostgreSQL database from the per-process template
     // (migrations already applied — no per-test migration overhead).
-    let admin_url = std::env::var("DATABASE_TEST_URL")
-        .expect("DATABASE_TEST_URL must be set for integration tests");
+    let admin_url = test_admin_url();
     let template = ensure_template_db(&admin_url).await;
     let n = DB_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();

@@ -3,7 +3,9 @@
 #   then deploy only if both are green.
 #   Skips rebuilding server or sidecar image if their source hasn't changed.
 #   On pull requests: run tests only. workflow_dispatch triggers full pipeline.
-# Last updated: Sprint 27 (2026-05-20) -- add environment: production gate to deploy job
+#   The app lives in sb-prod-rg but runs in an environment in another resource group, which this
+#   workflow's identity can't touch: a deploy therefore sends only the app's template, never the whole app.
+# Last updated: Sprint 37 (2026-12-23) -- deploy to the app in the shared environment; send only the template
 
 name: CI
 
@@ -17,6 +19,10 @@ on:
         description: "Git ref or tag to deploy (default: HEAD)"
         required: false
         default: ""
+
+env:
+  APP_NAME: singing-bridge
+  APP_GROUP: sb-prod-rg
 
 permissions:
   id-token: write # required for OIDC token request
@@ -212,37 +218,45 @@ jobs:
           SERVER_TAG=$( [ "$BUILD_SERVER" = "true" ] && echo "$SHA" || echo "latest" )
           SIDECAR_TAG=$( [ "$BUILD_SIDECAR" = "true" ] && echo "$SHA" || echo "latest" )
 
-          az containerapp show --name sb-server --resource-group sb-prod-rg -o yaml > app.yaml
-          sed -i "s|sbprodacr.azurecr.io/singing-bridge:[a-zA-Z0-9_.-]*|sbprodacr.azurecr.io/singing-bridge:$SERVER_TAG|g" app.yaml
-          sed -i "s|sbprodacr.azurecr.io/singing-bridge-sidecar:[a-zA-Z0-9_.-]*|sbprodacr.azurecr.io/singing-bridge-sidecar:$SIDECAR_TAG|g" app.yaml
-          az containerapp update --name sb-server --resource-group sb-prod-rg --yaml app.yaml
+          # A suffix of our own names the revision, so the next step checks this one and not the last.
+          SUFFIX="g$SHA-${{ github.run_number }}-${{ github.run_attempt }}"
+
+          APP_ID=$(az containerapp show --name "$APP_NAME" --resource-group "$APP_GROUP" --query id --output tsv)
+          az containerapp show --name "$APP_NAME" --resource-group "$APP_GROUP" --query properties.template --output json |
+            jq --arg server "sbprodacr.azurecr.io/singing-bridge:$SERVER_TAG" \
+               --arg sidecar "sbprodacr.azurecr.io/singing-bridge-sidecar:$SIDECAR_TAG" \
+               --arg suffix "$SUFFIX" '
+              .revisionSuffix = $suffix
+              | .containers |= map(
+                  if .name == "server" then .image = $server
+                  elif .name == "sidecar" then .image = $sidecar
+                  else error("unexpected container: " + .name) end)
+              | {properties: {template: .}}' > patch.json
+          az rest --method patch --url "$APP_ID?api-version=2024-03-01" --body @patch.json --output none
+          echo "NEW_REV=$APP_NAME--$SUFFIX" >> "$GITHUB_ENV"
 
       - name: Verify health
         run: |
           SHA=${{ needs.build.outputs.sha }}
           BUILD_SERVER=${{ needs.build.outputs.build_server }}
 
-          # 1. Find the revision just created (latest by createdTime).
-          NEW_REV=$(az containerapp revision list \
-            --name sb-server --resource-group sb-prod-rg \
-            --query "sort_by([?properties.active], &properties.createdTime)[-1].name" \
-            --output tsv)
+          # 1. The revision named by the step before. Azure takes a few seconds to list it.
           echo "New revision: $NEW_REV"
 
           # 2. Poll until Provisioned/Healthy or Failed (up to 3 min, 10 s intervals).
           for i in $(seq 1 18); do
             PSTATE=$(az containerapp revision show \
-              --name sb-server --resource-group sb-prod-rg --revision "$NEW_REV" \
-              --query "properties.provisioningState" --output tsv)
+              --name "$APP_NAME" --resource-group "$APP_GROUP" --revision "$NEW_REV" \
+              --query "properties.provisioningState" --output tsv 2>/dev/null || true)
             HSTATE=$(az containerapp revision show \
-              --name sb-server --resource-group sb-prod-rg --revision "$NEW_REV" \
-              --query "properties.healthState" --output tsv)
+              --name "$APP_NAME" --resource-group "$APP_GROUP" --revision "$NEW_REV" \
+              --query "properties.healthState" --output tsv 2>/dev/null || true)
             echo "  attempt $i: provisioningState=$PSTATE healthState=$HSTATE"
             [ "$PSTATE" = "Provisioned" ] && [ "$HSTATE" = "Healthy" ] && break
             if [ "$PSTATE" = "Failed" ] || [ "$HSTATE" = "Unhealthy" ]; then
               echo "Revision $NEW_REV failed — fetching logs:"
               az containerapp logs show \
-                --name sb-server --resource-group sb-prod-rg \
+                --name "$APP_NAME" --resource-group "$APP_GROUP" \
                 --revision "$NEW_REV" --tail 30 || true
               exit 1
             fi
@@ -254,7 +268,7 @@ jobs:
           # 3. Verify /healthz returns the expected SHA (catches old-revision false-green).
           # Allow 60 s for traffic to cut over after the revision becomes healthy.
           FQDN=$(az containerapp show \
-            --name sb-server --resource-group sb-prod-rg \
+            --name "$APP_NAME" --resource-group "$APP_GROUP" \
             --query "properties.configuration.ingress.fqdn" --output tsv)
           if [ "$BUILD_SERVER" = "true" ]; then
             sleep 15

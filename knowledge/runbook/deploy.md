@@ -5,7 +5,22 @@
 > a risk, but session stickiness and connection-pool sizing have not been validated
 > for multi-replica deployments. Do not increase replica count without testing.
 
+## Where it runs
+
+The live app is `singing-bridge` in `sb-prod-rg`. It runs in the environment `rcnx-shared-env` (resource group
+`rcnx-shared-rg`), which it shares with the OVC demonstrator, and reaches `vvp-postgres` by its private address.
+
+- **Keep ingress HTTP logs off for that environment.** The demonstrator's sign-in links would be written to them.
+- `singing.rcnx.io` must stay a direct CNAME to the app, not proxied by Cloudflare. Azure can't renew the free
+  certificate otherwise.
+- GitHub's deploy identity has no rights on the environment. The workflow sends only the app's template, which doesn't
+  name the environment.
+- `infra/bicep/container-app.bicep` describes the first app, `sb-server` in `sb-env`, and has drifted from what is live:
+  it has Cloudflare address rules and a minimum of one replica, and lacks three secrets. Don't deploy it over the live app.
+
 ## One-time Bootstrap
+
+This built the first app, `sb-server`. It is kept for the VM, the registry and the mail relay.
 
 ```bash
 # 1. Create resource group (UK South)
@@ -204,7 +219,7 @@ Stop the app, overwrite the DB via a restore job, restart.
 ```bash
 # 1. Scale the app to 0 replicas (stops DB writes)
 az containerapp update \
-  --name sb-server --resource-group sb-prod-rg \
+  --name singing-bridge --resource-group sb-prod-rg \
   --min-replicas 0 --max-replicas 0
 
 # 2. Decrypt the backup
@@ -216,7 +231,7 @@ gpg --decrypt backup.db.gpg > /tmp/restore.db
 
 # 4. Restart app
 az containerapp update \
-  --name sb-server --resource-group sb-prod-rg \
+  --name singing-bridge --resource-group sb-prod-rg \
   --min-replicas 1 --max-replicas 1
 
 # 5. Verify
@@ -250,8 +265,8 @@ These settings must not be removed. If a container image change requires root, e
 
 ```bash
 # Tail Container App logs
-az containerapp logs show -n sb-server -g sb-prod-rg --follow
+az containerapp logs show -n singing-bridge -g sb-prod-rg --follow
 
 # List revisions
-az containerapp revision list -n sb-server -g sb-prod-rg -o table
+az containerapp revision list -n singing-bridge -g sb-prod-rg -o table
 ```

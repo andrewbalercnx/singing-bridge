@@ -4,14 +4,14 @@
 
 ```bash
 # List revisions (most recent first)
-az containerapp revision list -n sb-server -g sb-prod-rg -o table
+az containerapp revision list -n singing-bridge -g sb-prod-rg -o table
 
 # Activate the previous revision (replace <prev-revision> with name from list)
-az containerapp revision activate -n sb-server -g sb-prod-rg \
+az containerapp revision activate -n singing-bridge -g sb-prod-rg \
   --revision <prev-revision>
 
 # Deactivate the broken revision
-az containerapp revision deactivate -n sb-server -g sb-prod-rg \
+az containerapp revision deactivate -n singing-bridge -g sb-prod-rg \
   --revision <broken-revision>
 
 # Verify health

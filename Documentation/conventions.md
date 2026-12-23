@@ -26,6 +26,8 @@ Three distinct Postgres environments are in use. Each has a different credential
 
 **Behaviour:** Each test binary gets its own database cloned from a shared template (`TestDb` harness). The template is created once per process using a Postgres advisory lock; subsequent test processes wait, then clone. This allows 8-thread parallelism without per-test migration overhead. See `server/tests/common/mod.rs` → `make_test_db`.
 
+**Local servers only:** the tests refuse to start if `DATABASE_TEST_URL` points anywhere but this machine (`check_local_server` in `server/src/db.rs`). They create a database per test and never drop their templates, so do not point them at `vvp-postgres`.
+
 **Template DB name:** derived from a fingerprint of the migration files — changing any migration automatically invalidates and rebuilds the template.
 
 ### Production

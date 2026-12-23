@@ -5,7 +5,7 @@
 #   On pull requests: run tests only. workflow_dispatch triggers full pipeline.
 #   The app lives in sb-prod-rg but runs in an environment in another resource group, which this
 #   workflow's identity can't touch: a deploy therefore sends only the app's template, never the whole app.
-# Last updated: Sprint 37 (2026-12-23) -- deploy to the app in the shared environment; send only the template
+# Last updated: Sprint 37 (2026-12-23) -- deploy to the app in the shared environment; send only the template, read and sent through one API version
 
 name: CI
 
@@ -222,7 +222,9 @@ jobs:
           SUFFIX="g$SHA-${{ github.run_number }}-${{ github.run_attempt }}"
 
           APP_ID=$(az containerapp show --name "$APP_NAME" --resource-group "$APP_GROUP" --query id --output tsv)
-          az containerapp show --name "$APP_NAME" --resource-group "$APP_GROUP" --query properties.template --output json |
+          # Read and send through the same API version: an older one refuses settings a newer one returns.
+          APP_URL="$APP_ID?api-version=2025-01-01"
+          az rest --method get --url "$APP_URL" --query properties.template --output json |
             jq --arg server "sbprodacr.azurecr.io/singing-bridge:$SERVER_TAG" \
                --arg sidecar "sbprodacr.azurecr.io/singing-bridge-sidecar:$SIDECAR_TAG" \
                --arg suffix "$SUFFIX" '
@@ -232,7 +234,7 @@ jobs:
                   elif .name == "sidecar" then .image = $sidecar
                   else error("unexpected container: " + .name) end)
               | {properties: {template: .}}' > patch.json
-          az rest --method patch --url "$APP_ID?api-version=2024-03-01" --body @patch.json --output none
+          az rest --method patch --url "$APP_URL" --body @patch.json --output none
           echo "NEW_REV=$APP_NAME--$SUFFIX" >> "$GITHUB_ENV"
 
       - name: Verify health

@@ -3,7 +3,7 @@
 //          validation/consumption, dashboard, and authenticated recording access.
 // Role: Proves auth invariants, no-enumeration responses, session revocation,
 //       rate limiting, email-hash fallback, and recording access control.
-// Last updated: Sprint 36 (2026-05-22) -- library page tests; aria-current assertion added
+// Last updated: Sprint 37 (2026-12-23) -- login records the address Azure added
 
 mod common;
 
@@ -680,30 +680,27 @@ async fn test_post_student_auth_already_consumed_shows_expired_page() {
 }
 
 #[tokio::test]
-async fn test_login_rate_limit_oversized_cf_connecting_ip_accepted() {
-    // With trust_forwarded_for enabled, an oversized CF-Connecting-IP (> 45 chars) must
-    // fall back to the socket address, not the oversized header value.
+async fn test_login_records_the_address_azure_added() {
+    // The caller controls CF-Connecting-IP and every X-Forwarded-For entry but the last.
     let app = common::spawn_app_with(common::TestOpts {
         trust_forwarded_for: true,
         ..Default::default()
     })
     .await;
-    let oversized_ip = "a".repeat(100); // well beyond the 45-char cap
-    let email = "oversize@test.com";
-    common::create_student_account(&app, email, "Oversize").await;
+    let email = "forwarded@test.com";
+    common::create_student_account(&app, email, "Forwarded").await;
 
     let resp = app
         .client
         .post(app.url("/student/login"))
-        .header("CF-Connecting-IP", &oversized_ip)
+        .header("CF-Connecting-IP", "1.1.1.1")
+        .header("X-Forwarded-For", "2.2.2.2, 203.0.113.9")
         .form(&[("email", email)])
         .send()
         .await
         .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
 
-    assert_eq!(resp.status(), StatusCode::OK, "oversized CF-Connecting-IP should not crash the handler");
-
-    // The peer_ip stored in student_login_attempts must not be the oversized header value.
     let (stored_ip,): (String,) = sqlx::query_as(
         "SELECT peer_ip FROM student_login_attempts WHERE email = $1 ORDER BY attempted_at DESC LIMIT 1",
     )
@@ -711,73 +708,8 @@ async fn test_login_rate_limit_oversized_cf_connecting_ip_accepted() {
     .fetch_one(&app.state.db)
     .await
     .unwrap();
-
-    assert_ne!(stored_ip, oversized_ip, "oversized header must not be stored as peer_ip");
-    assert!(stored_ip.len() <= 45, "stored peer_ip must be ≤ 45 chars, got {} chars: {stored_ip}", stored_ip.len());
+    assert_eq!(stored_ip, "203.0.113.9");
     app.shutdown().await;
-}
-
-#[tokio::test]
-async fn test_login_rate_limit_cf_connecting_ip_boundary_accepted() {
-    // A CF-Connecting-IP header exactly at the 45-char boundary must be used as-is.
-    let app = common::spawn_app_with(common::TestOpts {
-        trust_forwarded_for: true,
-        ..Default::default()
-    })
-    .await;
-    let boundary_ip = "1".repeat(45); // exactly at the cap — must be preserved
-    let email = "boundary45@test.com";
-    common::create_student_account(&app, email, "B45").await;
-
-    app.client
-        .post(app.url("/student/login"))
-        .header("CF-Connecting-IP", &boundary_ip)
-        .form(&[("email", email)])
-        .send()
-        .await
-        .unwrap();
-
-    let (stored_ip,): (String,) = sqlx::query_as(
-        "SELECT peer_ip FROM student_login_attempts WHERE email = $1 ORDER BY attempted_at DESC LIMIT 1",
-    )
-    .bind(email)
-    .fetch_one(&app.state.db)
-    .await
-    .unwrap();
-
-    assert_eq!(stored_ip, boundary_ip, "exactly-45-char IP must be stored as-is");
-}
-
-#[tokio::test]
-async fn test_login_rate_limit_cf_connecting_ip_one_over_falls_back() {
-    // A CF-Connecting-IP header one char over the 45-char cap must fall back to socket IP.
-    let app = common::spawn_app_with(common::TestOpts {
-        trust_forwarded_for: true,
-        ..Default::default()
-    })
-    .await;
-    let over_boundary_ip = "1".repeat(46); // one over the cap — must fall back
-    let email = "boundary46@test.com";
-    common::create_student_account(&app, email, "B46").await;
-
-    app.client
-        .post(app.url("/student/login"))
-        .header("CF-Connecting-IP", &over_boundary_ip)
-        .form(&[("email", email)])
-        .send()
-        .await
-        .unwrap();
-
-    let (stored_ip,): (String,) = sqlx::query_as(
-        "SELECT peer_ip FROM student_login_attempts WHERE email = $1 ORDER BY attempted_at DESC LIMIT 1",
-    )
-    .bind(email)
-    .fetch_one(&app.state.db)
-    .await
-    .unwrap();
-
-    assert_ne!(stored_ip, over_boundary_ip, "46-char IP must not be stored; should fall back to socket IP");
-    assert!(stored_ip.len() <= 45, "fallback peer_ip must be ≤ 45 chars");
 }
 
 // ---------------------------------------------------------------------------

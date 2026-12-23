@@ -37,7 +37,7 @@ pub struct ConnContext {
     pub role: Option<Role>,
     pub tx: mpsc::Sender<PumpDirective>,
     pub pump: JoinHandle<()>,
-    /// Resolved peer IP (CF-Connecting-IP > X-Forwarded-For first token > socket).
+    /// Resolved peer IP (last X-Forwarded-For entry, else socket).
     pub peer_ip: IpAddr,
     /// Timestamp of the last accepted SessionMetrics frame (rate-limit: 1/5 s).
     pub last_metrics_at: Option<std::time::Instant>,

@@ -3,9 +3,10 @@
 // Role: One place to audit the security posture of HTML responses.
 // Exports: apply_headers middleware fn, EXPECTED_CSP
 // Depends: axum
-// Invariants: CSP is byte-equal to EXPECTED_CSP in the test assertion;
+// Invariants: CSP is byte-equal to EXPECTED_CSP in the test assertion, except on a
+//             response whose handler set its own (recording_gate);
 //             HSTS only emitted outside dev.
-// Last updated: Sprint 1 (2026-04-17) -- initial implementation
+// Last updated: Sprint 37 (2026-12-23) -- a handler may set its own CSP
 
 use axum::{
     extract::Request,
@@ -19,10 +20,9 @@ pub const EXPECTED_CSP: &str = "default-src 'self'; script-src 'self'; connect-s
 pub async fn apply_headers(dev: bool, req: Request, next: Next) -> Response {
     let mut resp = next.run(req).await;
     let h = resp.headers_mut();
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(EXPECTED_CSP),
-    );
+    // A handler may have set its own, wider policy (only the shared recording page does).
+    h.entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static(EXPECTED_CSP));
     h.insert(
         HeaderName::from_static("x-content-type-options"),
         HeaderValue::from_static("nosniff"),

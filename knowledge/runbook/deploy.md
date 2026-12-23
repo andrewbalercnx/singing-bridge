@@ -11,6 +11,8 @@ The live app is `singing-bridge` in `sb-prod-rg`. It runs in the environment `rc
 `rcnx-shared-rg`), which it shares with the OVC demonstrator, and reaches `vvp-postgres` by its private address.
 
 - **Keep ingress HTTP logs off for that environment.** The demonstrator's sign-in links would be written to them.
+- Azure's ingress adds the caller's address as the last `X-Forwarded-For` entry; the server trusts only that one
+  (`resolve_peer_ip` in `server/src/ws/mod.rs`). Putting another proxy in front would need a change there.
 - `singing.rcnx.io` must stay a direct CNAME to the app, not proxied by Cloudflare. Azure can't renew the free
   certificate otherwise.
 - GitHub's deploy identity has no rights on the environment. The workflow sends only the app's template, which doesn't

@@ -7,7 +7,7 @@
 //             DevBlobStore.get_url returns /api/dev-blob/{key} (dev only).
 //             AzureBlobStore.get_url returns a short-lived SAS URL.
 //             get_bytes reads the full blob into memory (use only for sidecar payloads).
-// Last updated: Sprint 22 (2026-04-26) -- AzureBlobStore via object_store crate
+// Last updated: Sprint 37 (2026-12-23) -- media_origin
 
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -45,6 +45,10 @@ pub trait BlobStore: Send + Sync + 'static {
     async fn get_url(&self, key: &str, base_url: &Url) -> Result<Url>;
     /// Delete the blob. Not-found is silently ignored.
     async fn delete(&self, key: &str) -> Result<()>;
+    /// The origin `get_url` links point at, when it isn't this site's own.
+    fn media_origin(&self) -> Option<String> {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -117,6 +121,7 @@ impl BlobStore for DevBlobStore {
 pub struct AzureBlobStore {
     store: Arc<MicrosoftAzure>,
     sas_ttl: Duration,
+    origin: String,
 }
 
 impl AzureBlobStore {
@@ -124,13 +129,14 @@ impl AzureBlobStore {
     /// (`DefaultEndpointsProtocol=https;AccountName=...;AccountKey=...;...`).
     pub fn new(connection_string: &str, container: &str, sas_ttl: Duration) -> Result<Self> {
         let (account, key) = parse_connection_string(connection_string)?;
+        let origin = format!("https://{account}.blob.core.windows.net");
         let store = MicrosoftAzureBuilder::new()
             .with_account(account)
             .with_access_key(key)
             .with_container_name(container)
             .build()
             .map_err(|e| BlobError::Io(std::io::Error::other(e.to_string())))?;
-        Ok(Self { store: Arc::new(store), sas_ttl })
+        Ok(Self { store: Arc::new(store), sas_ttl, origin })
     }
 
     fn os_path(key: &str) -> OsPath {
@@ -187,6 +193,10 @@ impl BlobStore for AzureBlobStore {
             Err(object_store::Error::NotFound { .. }) => Ok(()),
             Err(e) => Err(BlobError::Io(std::io::Error::other(e.to_string()))),
         }
+    }
+
+    fn media_origin(&self) -> Option<String> {
+        Some(self.origin.clone())
     }
 }
 
@@ -293,5 +303,17 @@ mod tests {
         let mut got = Vec::new();
         f.read_to_end(&mut got).await.unwrap();
         assert_eq!(got, payload);
+    }
+
+    #[tokio::test]
+    async fn azure_links_are_on_the_media_origin() {
+        // "a2V5" is base64 for "key": signing is local, so no request is made.
+        let store = AzureBlobStore::new("AccountName=acct;AccountKey=a2V5", "blobs", Duration::from_secs(60)).unwrap();
+        let url = store
+            .store
+            .signed_url(http::Method::GET, &AzureBlobStore::os_path("rec.webm"), store.sas_ttl)
+            .await
+            .unwrap();
+        assert_eq!(url.origin().ascii_serialization(), store.media_origin().unwrap());
     }
 }
